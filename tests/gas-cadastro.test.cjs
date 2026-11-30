@@ -166,3 +166,59 @@ test('status informa capacidades de cadastro e novidades', () => {
   assert.equal(status.novidadesRoteiros, true);
   assert.equal(status.cadastro, true);
 });
+
+test('clientes exigem token e confirmam reenvio sem incrementar revisao', () => {
+  const h = harness();
+  const sync = (token, operacoes) => JSON.parse(h.context.doPost({postData:{contents:JSON.stringify({action:'clientesSync',token,operacoes})}}).value);
+  const op = {opId:'primeira',tipo:'pj',id:'empresa',revBase:0,dados:{id:'empresa',nome:'Empresa',ativo:1}};
+  assert.equal(sync('errado',[]).ok,false);
+  assert.equal(sync(h.token,[op]).rev,1);
+  const repetida = sync(h.token,[op]);
+  assert.equal(repetida.rev,1);
+  assert.equal(repetida.aceitas[0],'primeira');
+  assert.equal(sync(h.token,[{...op,opId:'outra'}]).conflitos[0].remoto.nome,'Empresa');
+});
+
+
+test('clientes mantém operações independentes e falha de leitura não sobrescreve o Drive', () => {
+  const h = harness();
+  const call = ops => JSON.parse(h.context.clientesSync_({token:h.token,operacoes:ops}).value);
+  const op = (id,tipo,dados) => ({opId:id,id,tipo,revBase:0,dados:{id,ativo:1,...dados}});
+  assert.equal(call([op('a','pj',{nome:'A'})]).rev,1);
+  const r = call([op('ligacao','vinculo',{pj_id:'a',pf_id:'ausente'}),op('b','pf',{nome:'B'})]);
+  assert.deepEqual(r.aceitas,['b']);
+  assert.equal(r.invalidas[0].opId,'ligacao');
+  assert.equal(r.pjs[0].nome,'A');
+  let gravacoes = 0;
+  h.context.DriveApp.getFileById = () => ({getBlob:() => ({getDataAsString:() => 'arquivo incompleto'}),setContent:() => gravacoes++});
+  assert.equal(call([op('c','pj',{nome:'C'})]).ok,false);
+  assert.equal(gravacoes,0);
+});
+
+
+test('falha ao conferir paradas cancela o lote inteiro e permite repetir', () => {
+  const h = harness();
+  const op = (id,ativo) => ({opId:id,tipo:'pj',id,revBase:0,dados:{id,ativo,nome:id}});
+  const lote = [op('nova',1),op('retirada',0)];
+  const sync = ops => JSON.parse(h.context.clientesSync_({token:h.token,operacoes:ops}).value);
+  const original = h.context.getCadastroSheet_;
+  h.context.getCadastroSheet_ = () => {throw new Error('Planilha indisponível');};
+  assert.equal(sync(lote).ok,false);
+  h.context.getCadastroSheet_ = original;
+  assert.equal(sync([]).rev,0);
+  assert.deepEqual(sync(lote).aceitas,['nova','retirada']);
+});
+
+
+test('documento com registro incompleto ou referência órfã recusa leitura e escrita', () => {
+  const h = harness(), base = {id:'pj',ativo:1,rev:1,nome:'PJ',criado_em:T(0),atualizado_em:T(0)};
+  let gravacoes = 0;
+  for (const [pj,vinculos] of [[{...base,nome:''},[]],[{...base,criado_em:'inválida'},[]],
+      [base,[{...base,id:'v',pj_id:'pj',pf_id:'órfã'}]]]) {
+    const doc = {schemaVersion:1,rev:1,pjs:[pj],pfs:[],vinculos,recibos:[]};
+    h.context.DriveApp.getFileById = () => ({getBlob:() => ({getDataAsString:() => JSON.stringify(doc)}),setContent:() => gravacoes++});
+    const op = {opId:'nova',id:'nova',tipo:'pj',revBase:0,dados:{id:'nova',ativo:1,nome:'Outra'}};
+    for (const operacoes of [[],[op]]) assert.equal(JSON.parse(h.context.clientesSync_({token:h.token,operacoes}).value).ok,false);
+  }
+  assert.equal(gravacoes,0);
+});

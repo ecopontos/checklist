@@ -634,3 +634,37 @@ async function runCadastroSync_(db) {
         pendentes: db.getCadastroPendenteCount()
     };
 }
+
+
+const clientesSyncs = new WeakMap();
+
+export function syncClientes(db) {
+    if (clientesSyncs.has(db)) return clientesSyncs.get(db);
+    const task = runClientesSync_(db).catch(e => ({ok:false,error:e.message}))
+        .finally(() => clientesSyncs.delete(db));
+    clientesSyncs.set(db,task);
+    return task;
+}
+
+async function runClientesSync_(db) {
+    const url = getGasUrl(), token = getGasRouteToken();
+    if (!url || !token) return {ok:false,skipped:true,error:'Configure a URL e o token do cadastro.'};
+    const bloqueados = new Set(db.listarConflitosCadastro().map(r => r.tipo + '/' + r.id));
+    const fila = db.listarOperacoesCadastroPendentes().filter(op => !bloqueados.has(op.tipo + '/' + op.id));
+    let enviados = 0, rev;
+    do {
+        const ativos = new Set(db.listarOperacoesCadastroPendentes().map(op => op.opId));
+        const operacoes = fila.splice(0,500).filter(op => ativos.has(op.opId) && !bloqueados.has(op.tipo + '/' + op.id));
+        const r = await postCadastro_(url,{action:'clientesSync',token,operacoes});
+        if (!r.ok) return r;
+        if (r.clientesSync !== true || !Number.isSafeInteger(r.rev) || r.rev < 0 ||
+            !['pjs','pfs','vinculos','aceitas','conflitos','invalidas'].every(k => Array.isArray(r[k])))
+            return {ok:false,error:'O GAS precisa oferecer a sincronização de clientes.'};
+        db.aplicarRespostaClientes(r,operacoes);
+        for (const c of db.listarConflitosCadastro()) bloqueados.add(c.tipo + '/' + c.id);
+        await db.flush({exigirPersistencia:true});
+        enviados += r.aceitas.length;
+        rev = r.rev;
+    } while (fila.length);
+    return {ok:true,rev,enviados,conflitos:db.listarConflitosCadastro().length};
+}

@@ -134,6 +134,7 @@ function doGet(e) {
             apiVersion: GAS_API_VERSION,
             novidadesRoteiros: true,
             routeChangesConfigured: Boolean(getConfig_().routeChangesToken),
+            clientesSync: true,
             cadastro: true
         });
     }
@@ -980,6 +981,7 @@ function doPost(e) {
             return saveClientChanges_(body.changes || [], body.token || '');
         }
 
+        if (body.action === 'clientesSync') return clientesSync_(body);
         if (body.action === 'cadastroSync') {
             return cadastroSync_(body);
         }
@@ -2754,4 +2756,126 @@ function nameSetCacheSuffix_(set) {
     var text = names.join('|');
     for (var i = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
     return ':n' + names.length + 'h' + hash;
+}
+
+
+var clientesGrupos_ = { pj: 'pjs', pf: 'pfs', vinculo: 'vinculos' };
+
+function lerArquivoClientes_() {
+    var id = PropertiesService.getScriptProperties().getProperty('CADASTRO_CLIENTES_FILE_ID');
+    if (!id) throw new Error('Arquivo de clientes não configurado.');
+    var file = DriveApp.getFileById(id);
+    var doc = JSON.parse(file.getBlob().getDataAsString('UTF-8'));
+    if (!doc || doc.schemaVersion !== 1 || !Number.isSafeInteger(doc.rev) || doc.rev < 0 ||
+        !['pjs','pfs','vinculos','recibos'].every(function(k){return Array.isArray(doc[k]);}))
+        throw new Error('Formato do arquivo de clientes incompatível.');
+    return {file:file,doc:doc};
+}
+
+function clientesSync_(body) {
+    var auth = routeChangesAuthError_(body.token);
+    if (auth) return jsonResponse_({ok:false,error:auth});
+    var ops = body.operacoes || [];
+    if (!Array.isArray(ops) || ops.length > 500) return jsonResponse_({ok:false,error:'Lote de clientes inválido.'});
+    var lock = LockService.getScriptLock();
+    try {
+        lock.waitLock(30000);
+        var arquivo = lerArquivoClientes_(), doc = arquivo.doc;
+        var indices = {}, recibos = new Map(), bloqueados = new Set();
+        Object.keys(clientesGrupos_).forEach(function(tipo) {
+            var indice = new Map();
+            doc[clientesGrupos_[tipo]].forEach(function(r,i) {
+                if (!r || typeof r.id !== 'string' || !r.id || indice.has(r.id) ||
+                    !Number.isSafeInteger(r.rev) || r.rev < 0 || [0,1].indexOf(r.ativo) < 0)
+                    throw new Error('Registro inválido no arquivo de clientes.');
+                if (typeof r.criado_em !== 'string' || !Number.isFinite(Date.parse(r.criado_em)) ||
+                    typeof r.atualizado_em !== 'string' || !Number.isFinite(Date.parse(r.atualizado_em)) ||
+                    (tipo !== 'vinculo' && (typeof r.nome !== 'string' || !r.nome.trim())))
+                    throw new Error('Campos obrigatórios inválidos no arquivo de clientes.');
+                indice.set(r.id,i);
+            });
+            indices[tipo] = indice;
+        });
+        doc.vinculos.forEach(function(v) {
+            var pj = atual('pj',v.pj_id), pf = atual('pf',v.pf_id);
+            if (!pj || !pf || (v.ativo && (!pj.ativo || !pf.ativo)))
+                throw new Error('Referência inválida no arquivo de clientes.');
+        });
+        doc.recibos.forEach(function(r) {
+            if (!r || typeof r.opId !== 'string' || recibos.has(r.opId)) throw new Error('Recibo inválido no arquivo.');
+            recibos.set(r.opId,r);
+        });
+        var aceitas = [], conflitos = [], invalidas = [], alterado = false, pontosAtivos;
+        function atual(tipo,id) { return doc[clientesGrupos_[tipo]][indices[tipo].get(id)] || null; }
+        ops.forEach(function(op) {
+            var key, remoto = null;
+            try {
+                if (!op || !Object.prototype.hasOwnProperty.call(clientesGrupos_,op.tipo) ||
+                    typeof op.id !== 'string' || !op.id.trim() || typeof op.opId !== 'string' || !op.opId ||
+                    !Number.isSafeInteger(op.revBase) || op.revBase < 0 || !op.dados || op.dados.id !== op.id)
+                    throw new Error('Identificação da operação inválida.');
+                key = op.tipo + '/' + op.id;
+                remoto = atual(op.tipo,op.id);
+                if (recibos.has(op.opId)) {
+                    var recibo = recibos.get(op.opId);
+                    if (recibo.tipo !== op.tipo || recibo.id !== op.id || recibo.revBase !== op.revBase)
+                        throw new Error('Identificador de operação reutilizado.');
+                    aceitas.push(op.opId); return;
+                }
+                if (bloqueados.has(key) || op.revBase !== (remoto ? remoto.rev : 0)) {
+                    bloqueados.add(key);
+                    conflitos.push({opId:op.opId,remoto:remoto}); return;
+                }
+                var r = {};
+                var campos = op.tipo === 'vinculo' ? ['id','id_contato_origem','pj_id','pf_id','tipo_contato'] :
+                    ['id','nome','tipo','endereco','logradouro','numero','complemento','cep','telefone1','telefone2']
+                        .concat(op.tipo === 'pj' ? ['id_pj_origem','id_unico2','unidades'] : ['id_pf_origem']);
+                campos.concat(['criado_em','atualizado_em']).forEach(function(campo) {
+                    var valor = op.dados[campo];
+                    if (valor === undefined || valor === null) return;
+                    if (typeof valor !== 'string' && typeof valor !== 'number') throw new Error('Campo inválido: ' + campo);
+                    r[campo] = String(valor);
+                });
+                r.ativo = op.dados.ativo;
+                if ([0,1].indexOf(r.ativo) < 0) throw new Error('Situação inválida.');
+                if (op.tipo === 'vinculo') {
+                    var pj = atual('pj',r.pj_id), pf = atual('pf',r.pf_id);
+                    if (!pj || !pf || (r.ativo && (!pj.ativo || !pf.ativo))) throw new Error('Vínculo exige PJ e PF existentes e ativas.');
+                } else {
+                    if (typeof r.nome !== 'string' || !r.nome.trim()) throw new Error('Nome obrigatório.');
+                    if (!r.ativo && doc.vinculos.some(function(v){ return v.ativo && v[op.tipo + '_id'] === op.id; }))
+                        throw new Error('Existem vínculos ativos.');
+                    if (!r.ativo && op.tipo === 'pj') {
+                        if (!pontosAtivos) {
+                            try {
+                                var sh = getCadastroSheet_(CADASTRO_PONTOS_SHEET_NAME,CADASTRO_PONTOS_HEADERS);
+                                pontosAtivos = readCadastroRows_(sh,CADASTRO_PONTOS_HEADERS.length).map(cadastroRowToPonto_);
+                            } catch (err) { throw {infraestrutura:true,message:err.message}; }
+                        }
+                        if (pontosAtivos.some(function(p){return p.ativo && !p.excluido && p.pj_id === op.id;}))
+                            throw new Error('Existe ponto ativo associado à PJ.');
+                    }
+                }
+                r.rev = op.revBase + 1;
+                r.criado_em = (remoto && remoto.criado_em) || r.criado_em || new Date().toISOString();
+                r.atualizado_em = r.atualizado_em || r.criado_em;
+                if (!Number.isFinite(Date.parse(r.criado_em)) || !Number.isFinite(Date.parse(r.atualizado_em)))
+                    throw new Error('Data do cadastro inválida.');
+                var lista = doc[clientesGrupos_[op.tipo]], pos = indices[op.tipo].get(op.id);
+                if (pos === undefined) { indices[op.tipo].set(op.id,lista.length); lista.push(r); } else lista[pos] = r;
+                var reciboNovo = {opId:op.opId,tipo:op.tipo,id:op.id,revBase:op.revBase};
+                recibos.set(op.opId,reciboNovo); doc.recibos.push(reciboNovo);
+                doc.rev++; alterado = true; aceitas.push(op.opId);
+            } catch (e) {
+                if (e.infraestrutura) throw e;
+                if (key) bloqueados.add(key);
+                invalidas.push({opId:op && op.opId,motivo:e.message,remoto:remoto});
+            }
+        });
+        if (alterado) arquivo.file.setContent(JSON.stringify(doc));
+        return jsonResponse_({ok:true,clientesSync:true,rev:doc.rev,pjs:doc.pjs,pfs:doc.pfs,vinculos:doc.vinculos,
+            aceitas:aceitas,conflitos:conflitos,invalidas:invalidas});
+    } catch (e) {
+        return jsonResponse_({ok:false,error:e.message});
+    } finally { lock.releaseLock(); }
 }

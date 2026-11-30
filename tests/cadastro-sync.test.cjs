@@ -27,7 +27,7 @@ async function device(gas, { token = gas.token, gasVersion } = {}) {
   const identityMod = await load('instance-identity.js');
   const sync = (await load('google-sync.js', specifier =>
     specifier.includes('instance-identity') ? identityMod : undefined)).namespace;
-  return { db, storage, sync: () => sync.syncCadastro(db) };
+  return { db, storage, clientes: () => sync.syncClientes(db), sync: () => sync.syncCadastro(db) };
 }
 
 const ponto = (d, id) => d.db.getClienteByIdRota(id);
@@ -183,4 +183,63 @@ test('mais de um lote: 450 pontos sao enviados e recebidos por inteiro', async (
   const rb = await b.sync();
   assert.equal(rb.ok, true, rb.error);
   assert.equal(b.db.getClientesByRoteiro(b.db.getRoteiros()[0].id).length, 450);
+});
+
+test('clientes preservam conflito entre aparelhos e reaplicam na revisao atual', async () => {
+  const gas = harness(), a = await device(gas), b = await device(gas);
+  const edit = (d,nome) => d.db.salvarEntidadeCadastro('pj',{id:'empresa',nome});
+  edit(a,'Um'); edit(a,'Dois');
+  assert.equal((await a.clientes()).ok,true);
+  await b.clientes();
+  edit(b,'Compartilhada'); await b.clientes();
+  edit(a,'Local'); edit(a,'Local final'); await a.clientes();
+  assert.equal(a.db.listarConflitosCadastro()[0].remoto.nome,'Compartilhada');
+  a.db.resolverConflitoCadastro('pj','empresa','local');
+  await a.clientes(); await b.clientes();
+  assert.equal(b.db.listarEntidadesCadastro('pj')[0].nome,'Local final');
+});
+
+
+test('edição durante envio sobrevive à confirmação e versão antiga preserva a fila', async () => {
+  const gas = harness(), d = await device(gas);
+  d.db.salvarEntidadeCadastro('pf',{id:'pessoa',nome:'Antes'});
+  const envio = d.clientes();
+  d.db.salvarEntidadeCadastro('pf',{id:'pessoa',nome:'Durante'});
+  assert.equal((await envio).ok,true);
+  assert.equal(d.db.listarOperacoesCadastroPendentes().length,1);
+  assert.equal(d.db.listarEntidadesCadastro('pf')[0].nome,'Durante');
+  assert.equal((await d.clientes()).ok,true);
+  const antigo = await device(gas,{gasVersion:'antigo'});
+  antigo.db.salvarEntidadeCadastro('pj',{nome:'Pendente'});
+  assert.equal((await antigo.clientes()).ok,false);
+  assert.equal(antigo.db.listarOperacoesCadastroPendentes().length,1);
+});
+
+
+test('recibo sem linha canônica na revisão aceita preserva a fila', async () => {
+  const d = await device(harness());
+  const local = d.db.salvarEntidadeCadastro('pj',{nome:'Local'});
+  const ops = d.db.listarOperacoesCadastroPendentes();
+  for (const pjs of [[],[{...local,rev:0}]]) {
+    assert.throws(() => d.db.aplicarRespostaClientes({pjs,pfs:[],vinculos:[],aceitas:[ops[0].opId],invalidas:[],conflitos:[]},ops));
+    assert.equal(d.db.listarOperacoesCadastroPendentes().length,1);
+  }
+});
+
+test('resolução feita durante flush cancela sucessoras do lote seguinte', async () => {
+  const d = await device(harness());
+  const local = d.db.salvarEntidadeCadastro('pj',{id:'conflito',nome:'Local'});
+  await d.clientes();
+  d.db.db.run('UPDATE cadastro_pj SET rev=0 WHERE id=?',[local.id]);
+  // Simula 501 alterações offline da mesma entidade sem exportar o banco a cada linha.
+  for (let i=0;i<501;i++) d.db.db.run('INSERT INTO cadastro_outbox(op_id,tipo,entidade_id,rev_base,dados,criado_em) VALUES (?,?,?,?,?,?)',
+    ['op'+i,'pj',local.id,i,JSON.stringify({...local,nome:'Obsoleta'}),local.criado_em]);
+  const aplicar = d.db.aplicarRespostaClientes.bind(d.db), envios = [];
+  d.db.aplicarRespostaClientes = (r,ops) => {envios.push(...ops); return aplicar(r,ops);};
+  d.db.flush = async () => {
+    if (d.db.listarConflitosCadastro().length) d.db.resolverConflitoCadastro('pj',local.id,'remoto');
+  };
+  assert.equal((await d.clientes()).ok,true);
+  assert.equal(envios.some(op => op.opId === 'op500'),false);
+  assert.equal(d.db.listarConflitosCadastro().length,0);
 });

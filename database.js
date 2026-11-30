@@ -424,6 +424,10 @@ class AppDatabase {
                 id TEXT PRIMARY KEY, id_contato_origem TEXT, pj_id TEXT NOT NULL, pf_id TEXT NOT NULL,
                 tipo_contato TEXT, ativo INTEGER NOT NULL DEFAULT 1, rev INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS cadastro_conflitos (
+                tipo TEXT NOT NULL, entidade_id TEXT NOT NULL, remoto TEXT NOT NULL, motivo TEXT NOT NULL,
+                PRIMARY KEY(tipo, entidade_id)
+            );
             CREATE TABLE IF NOT EXISTS cadastro_outbox (
                 op_id TEXT PRIMARY KEY, tipo TEXT NOT NULL, entidade_id TEXT NOT NULL,
                 rev_base INTEGER NOT NULL, dados TEXT NOT NULL, criado_em TEXT NOT NULL, enviado_em TEXT
@@ -465,8 +469,10 @@ class AppDatabase {
                     const bytes = this._pendingBytes;
                     this._pendingBytes = null;
                     await idbRun(this._idb, 'readwrite', store => store.put(bytes, DB_KEY));
+                    this._lastWriteError = null;
                 }
             } catch (error) {
+                this._lastWriteError = error;
                 console.error('Falha ao gravar o banco local no IndexedDB.', error);
                 if (!this._saveErrorNotified && typeof alert === 'function') {
                     this._saveErrorNotified = true;
@@ -485,8 +491,9 @@ class AppDatabase {
     }
 
     // Resolve quando o último save() já estiver gravado no disco.
-    async flush() {
+    async flush({ exigirPersistencia = false } = {}) {
         while (this._writing) await this._writing;
+        if (exigirPersistencia && this._lastWriteError) throw this._lastWriteError;
     }
 
     // Apaga o banco local (Admin > Resetar). Depois disso nenhum save() grava
@@ -581,6 +588,81 @@ class AppDatabase {
 
     listarOperacoesCadastroPendentes() {
         return this._queryRows('SELECT op_id AS opId, tipo, entidade_id AS id, rev_base AS revBase, dados, criado_em AS criadoEm FROM cadastro_outbox WHERE enviado_em IS NULL ORDER BY rowid').map(row => ({ ...row, dados: JSON.parse(row.dados) }));
+    }
+
+    listarConflitosCadastro() {
+        return this._queryRows('SELECT tipo, entidade_id AS id, remoto, motivo FROM cadastro_conflitos').map(row => ({
+            ...row, remoto: JSON.parse(row.remoto),
+            local: this._queryRows('SELECT * FROM cadastro_' + row.tipo + ' WHERE id = ?', [row.id])[0]
+        }));
+    }
+
+    _gravarCadastroCompartilhado(tipo, registro, colunas) {
+        const fields = colunas.filter(field => Object.hasOwn(registro, field));
+        const marks = fields.map(() => '?').join(',');
+        this.db.run(`INSERT OR REPLACE INTO cadastro_${tipo} (${fields.join(',')}) VALUES (${marks})`,
+            fields.map(field => registro[field]));
+    }
+
+    aplicarRespostaClientes(resposta, enviadas) {
+        const porId = new Map(enviadas.map(op => [op.opId, op]));
+        const resultados = [...resposta.aceitas, ...resposta.conflitos.map(r => r.opId), ...resposta.invalidas.map(r => r.opId)];
+        if (new Set(resultados).size !== enviadas.length || resultados.length !== enviadas.length ||
+            resultados.some(id => !porId.has(id))) throw new Error('Resposta incompleta para o lote de clientes.');
+        const canonicos = new Map();
+        for (const [tipo,grupo] of [['pj','pjs'],['pf','pfs'],['vinculo','vinculos']]) {
+            for (const r of resposta[grupo]) canonicos.set(tipo + '/' + r.id,r.rev);
+        }
+        for (const id of resposta.aceitas) {
+            const op = porId.get(id);
+            const rev = canonicos.get(op.tipo + '/' + op.id);
+            if (!Number.isSafeInteger(rev) || rev <= op.revBase) throw new Error('Recibo sem registro na revisão confirmada.');
+        }
+        this._persistAtomic(() => {
+            this.db.run('BEGIN');
+            for (const id of resposta.aceitas) this.db.run('DELETE FROM cadastro_outbox WHERE op_id=?',[id]);
+            for (const falha of [...resposta.invalidas,...resposta.conflitos]) {
+                const op = porId.get(falha.opId);
+                this.db.run('INSERT OR IGNORE INTO cadastro_conflitos VALUES (?,?,?,?)',
+                    [op.tipo,op.id,JSON.stringify(falha.remoto ?? null),falha.motivo || 'Revisão divergente']);
+            }
+            const pendentes = new Set(this._queryRows('SELECT DISTINCT tipo,entidade_id FROM cadastro_outbox')
+                .map(r => r.tipo + '/' + r.entidade_id));
+            const conflitos = new Set(this._queryRows('SELECT tipo,entidade_id FROM cadastro_conflitos')
+                .map(r => r.tipo + '/' + r.entidade_id));
+            for (const [tipo,grupo] of [['pj','pjs'],['pf','pfs'],['vinculo','vinculos']]) {
+                const colunas = this._tableColumns('cadastro_' + tipo);
+                for (const r of resposta[grupo]) {
+                    if (!r || typeof r.id !== 'string' || !r.id || !Number.isSafeInteger(r.rev) || r.rev < 0 ||
+                        ![0,1].includes(r.ativo)) throw new Error('Registro de cliente inválido.');
+                    const chave = tipo + '/' + r.id;
+                    if (conflitos.has(chave)) this.db.run('UPDATE cadastro_conflitos SET remoto=? WHERE tipo=? AND entidade_id=?',[JSON.stringify(r),tipo,r.id]);
+                    if (!pendentes.has(chave)) this._gravarCadastroCompartilhado(tipo,r,colunas);
+                }
+            }
+            this.db.run('COMMIT');
+        });
+    }
+
+    resolverConflitoCadastro(tipo,id,decisao) {
+        const conflito = this.listarConflitosCadastro().find(r => r.tipo === tipo && r.id === id);
+        if (!conflito || !['local','remoto'].includes(decisao)) throw new Error('Decisão de conflito inválida.');
+        return this._persistAtomic(() => {
+            this.db.run('BEGIN');
+            this.db.run('DELETE FROM cadastro_outbox WHERE tipo=? AND entidade_id=?',[tipo,id]);
+            this.db.run('DELETE FROM cadastro_conflitos WHERE tipo=? AND entidade_id=?',[tipo,id]);
+            const colunas = this._tableColumns('cadastro_' + tipo);
+            if (decisao === 'local') {
+                const revBase = conflito.remoto?.rev || 0;
+                const dados = {...conflito.local, rev:revBase + 1, atualizado_em:new Date().toISOString()};
+                this._gravarCadastroCompartilhado(tipo,dados,colunas);
+                this.db.run('INSERT INTO cadastro_outbox(op_id,tipo,entidade_id,rev_base,dados,criado_em) VALUES (?,?,?,?,?,?)',
+                    [newUuid(),tipo,id,revBase,JSON.stringify(dados),dados.atualizado_em]);
+            } else if (conflito.remoto) {
+                this._gravarCadastroCompartilhado(tipo,conflito.remoto,colunas);
+            } else this.db.run('DELETE FROM cadastro_' + tipo + ' WHERE id=?',[id]);
+            this.db.run('COMMIT');
+        });
     }
 
     retirarEntidadeCadastro(tipo, id) {
