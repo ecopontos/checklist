@@ -130,3 +130,12 @@ for (const indexedDb of [true, false]) {
     assert.equal(h.storage.get('app3_gas_route_token'), 'token-preservado');
   });
 }
+
+test('outbox de cadastro PJ sobrevive a fechar e reabrir IndexedDB', async () => {
+  const h = await setup();
+  h.db.salvarEntidadeCadastro('pj', { nome: 'Persistente' });
+  await h.db.flush();
+  const reloaded = await setup({ idb: h.idb, storage: h.storage });
+  assert.equal(reloaded.db.listarEntidadesCadastro('pj')[0].nome, 'Persistente');
+  assert.equal(reloaded.db.listarOperacoesCadastroPendentes().length, 1);
+});

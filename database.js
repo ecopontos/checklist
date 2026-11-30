@@ -320,6 +320,8 @@ class AppDatabase {
                 roteiro_id INTEGER,
                 ordem INTEGER,
                 ativo INTEGER DEFAULT 1,
+                pj_id TEXT,
+                endereco_proprio INTEGER DEFAULT 0,
                 last_sync TEXT,
                 sync_id TEXT,
                 FOREIGN KEY (roteiro_id) REFERENCES roteiros(id)
@@ -407,7 +409,37 @@ class AppDatabase {
                 id_rota TEXT PRIMARY KEY,
                 logradouro TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS cadastro_pj (
+                id TEXT PRIMARY KEY, id_pj_origem TEXT, id_unico2 TEXT, nome TEXT NOT NULL,
+                tipo TEXT, endereco TEXT, telefone1 TEXT, telefone2 TEXT, unidades TEXT,
+                ativo INTEGER NOT NULL DEFAULT 1, rev INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cadastro_pf (
+                id TEXT PRIMARY KEY, id_pf_origem TEXT, nome TEXT NOT NULL, tipo TEXT,
+                endereco TEXT, telefone1 TEXT, telefone2 TEXT, ativo INTEGER NOT NULL DEFAULT 1,
+                rev INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cadastro_vinculo (
+                id TEXT PRIMARY KEY, id_contato_origem TEXT, pj_id TEXT NOT NULL, pf_id TEXT NOT NULL,
+                tipo_contato TEXT, ativo INTEGER NOT NULL DEFAULT 1, rev INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cadastro_outbox (
+                op_id TEXT PRIMARY KEY, tipo TEXT NOT NULL, entidade_id TEXT NOT NULL,
+                rev_base INTEGER NOT NULL, dados TEXT NOT NULL, criado_em TEXT NOT NULL, enviado_em TEXT
+            );
         `);
+        for (const [column, definition] of [['pj_id', 'TEXT'], ['endereco_proprio', 'INTEGER DEFAULT 0']]) {
+            if (!this._tableColumns('clientes').includes(column)) this.db.run(`ALTER TABLE clientes ADD COLUMN ${column} ${definition}`);
+        }
+        for (const table of ['cadastro_pj', 'cadastro_pf', 'cadastro_vinculo']) {
+            if (!this._tableColumns(table).includes('rev')) this.db.run(`ALTER TABLE ${table} ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`);
+        }
+        for (const table of ['cadastro_pj', 'cadastro_pf']) {
+            for (const column of ['logradouro', 'numero', 'complemento', 'cep']) {
+                if (!this._tableColumns(table).includes(column)) this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+            }
+        }
         this.save();
     }
 
@@ -497,6 +529,78 @@ class AppDatabase {
     }
 
     // --- Clientes ---
+    salvarEntidadeCadastro(tipo, dados = {}) {
+        dados = { ...dados,
+            id_pj_origem: dados.id_pj_origem ?? dados.idPJ,
+            id_pf_origem: dados.id_pf_origem ?? dados.idPF,
+            id_contato_origem: dados.id_contato_origem ?? dados.idContato,
+            tipo_contato: dados.tipo_contato ?? dados.TipoContato };
+        const tabelas = { pj: ['cadastro_pj', 'pj'], pf: ['cadastro_pf', 'pf'], vinculo: ['cadastro_vinculo', 'vinculo'] };
+        if (!tabelas[tipo]) throw new Error(`Tipo de cadastro inválido: ${tipo}`);
+        const [table, prefix] = tabelas[tipo];
+        const agora = new Date().toISOString();
+        const id = String(dados.id || newUuid());
+        const fields = tipo === 'pj'
+            ? ['id','id_pj_origem','id_unico2','nome','tipo','endereco','logradouro','numero','complemento','cep','telefone1','telefone2','unidades','ativo','criado_em','atualizado_em']
+            : tipo === 'pf'
+                ? ['id','id_pf_origem','nome','tipo','endereco','logradouro','numero','complemento','cep','telefone1','telefone2','ativo','criado_em','atualizado_em']
+                : ['id','id_contato_origem','pj_id','pf_id','tipo_contato','ativo','criado_em','atualizado_em'];
+        const existing = this._queryRows(`SELECT * FROM ${table} WHERE id = ?`, [id])[0] || {};
+        if (dados.ativo === false && existing.ativo) {
+            const deps = tipo === 'pj' ? this._queryRows('SELECT id_rota AS id, \'ponto\' AS tipo FROM clientes WHERE pj_id = ? AND ativo = 1 UNION ALL SELECT id, \'vinculo\' FROM cadastro_vinculo WHERE pj_id = ? AND ativo = 1', [id, id]) :
+                tipo === 'pf' ? this._queryRows('SELECT id, \'vinculo\' AS tipo FROM cadastro_vinculo WHERE pf_id = ? AND ativo = 1', [id]) : [];
+            if (deps.length) { const error = new Error('Entidade possui dependências ativas.'); error.code = 'CADASTRO_DEPENDENCIAS_ATIVAS'; error.dependencias = deps; throw error; }
+        }
+        if (tipo === 'vinculo') { dados.pj_id = dados.pj_id ?? existing.pj_id; dados.pf_id = dados.pf_id ?? existing.pf_id; }
+        const values = fields.map(field => field === 'id' ? id : field === 'criado_em' ? (dados.criado_em || existing.criado_em || agora) : field === 'atualizado_em' ? agora :
+            field === 'ativo' ? (dados.ativo === undefined ? (existing.ativo ?? 1) : (dados.ativo === false ? 0 : 1)) : (dados[field] ?? existing[field] ?? ''));
+        return this._persistAtomic(() => {
+            if (tipo === 'vinculo') {
+                const refs = this._queryRows('SELECT id, ativo FROM cadastro_pj WHERE id = ? UNION ALL SELECT id, ativo FROM cadastro_pf WHERE id = ?', [dados.pj_id, dados.pf_id]);
+                if (refs.length !== 2 || refs.some(row => Number(row.ativo) !== 1)) throw new Error('Vínculo exige PJ e PF ativas existentes.');
+            }
+            const rev = Number(existing.rev || 0);
+            const quoted = fields.join(', '), marks = fields.map(() => '?').join(', ');
+            this.db.run(`INSERT INTO ${table} (${quoted}) VALUES (${marks}) ON CONFLICT(id) DO UPDATE SET ${fields.filter(f => !['id','criado_em'].includes(f)).map(f => `${f}=excluded.${f}`).join(', ')}`, values);
+            this.db.run(`UPDATE ${table} SET rev = rev + 1 WHERE id = ?`, [id]);
+            const snapshot = this._queryRows(`SELECT * FROM ${table} WHERE id = ?`, [id])[0];
+            this.db.run('INSERT INTO cadastro_outbox (op_id,tipo,entidade_id,rev_base,dados,criado_em) VALUES (?,?,?,?,?,?)', [newUuid(), prefix, id, rev, JSON.stringify(snapshot), agora]);
+            return snapshot;
+        });
+    }
+
+    listarEntidadesCadastro(tipo, filtro = {}) {
+        const table = { pj: 'cadastro_pj', pf: 'cadastro_pf', vinculo: 'cadastro_vinculo' }[tipo];
+        if (!table) throw new Error(`Tipo de cadastro inválido: ${tipo}`);
+        const where = filtro.incluirRetirados ? '' : ' WHERE ativo = 1';
+        const rows = this._queryRows(`SELECT * FROM ${table}${where} ORDER BY ${tipo === 'vinculo' ? 'id' : 'nome COLLATE NOCASE, id'}`);
+        if (!filtro || !filtro.busca) return rows;
+        const busca = String(filtro.busca).toLocaleLowerCase();
+        return rows.filter(row => Object.values(row).some(value => String(value ?? '').toLocaleLowerCase().includes(busca)));
+    }
+
+    listarOperacoesCadastroPendentes() {
+        return this._queryRows('SELECT op_id AS opId, tipo, entidade_id AS id, rev_base AS revBase, dados, criado_em AS criadoEm FROM cadastro_outbox WHERE enviado_em IS NULL ORDER BY rowid').map(row => ({ ...row, dados: JSON.parse(row.dados) }));
+    }
+
+    retirarEntidadeCadastro(tipo, id) {
+        const table = { pj: 'cadastro_pj', pf: 'cadastro_pf', vinculo: 'cadastro_vinculo' }[tipo];
+        if (!table) throw new Error(`Tipo de cadastro inválido: ${tipo}`);
+        if (!this._queryRows(`SELECT id FROM ${table} WHERE id = ?`, [id]).length) throw new Error('Entidade não encontrada.');
+        const dependencias = tipo === 'pj'
+            ? this._queryRows("SELECT id_rota AS id, 'ponto' AS tipo FROM clientes WHERE pj_id = ? AND ativo = 1", [id])
+                .concat(this._queryRows('SELECT id FROM cadastro_vinculo WHERE pj_id = ? AND ativo = 1', [id]).map(row => ({ ...row, tipo: 'vinculo' })))
+            : tipo === 'pf' ? this._queryRows('SELECT id FROM cadastro_vinculo WHERE pf_id = ? AND ativo = 1', [id]) : [];
+        if (dependencias.length) { const error = new Error('Entidade possui dependências ativas.'); error.code = 'CADASTRO_DEPENDENCIAS_ATIVAS'; error.dependencias = dependencias; throw error; }
+        return this._persistAtomic(() => {
+            const agora = new Date().toISOString();
+            this.db.run(`UPDATE ${table} SET ativo = 0, rev = rev + 1, atualizado_em = ? WHERE id = ?`, [agora, id]);
+            const snapshot = this._queryRows(`SELECT * FROM ${table} WHERE id = ?`, [id])[0];
+            this.db.run('INSERT INTO cadastro_outbox (op_id,tipo,entidade_id,rev_base,dados,criado_em) VALUES (?,?,?,?,?,?)', [newUuid(), tipo, id, Number(snapshot.rev) - 1, JSON.stringify(snapshot), agora]);
+            return snapshot;
+        });
+    }
+
     // Se a planilha nao trouxer logradouro (ela nunca traz — só o CSV legado do
     // Access tem essa coluna), cai para o valor já salvo e, na falta dele, para
     // o backfill legado persistido em logradouro_legado. Isso torna o backfill
@@ -509,8 +613,8 @@ class AppDatabase {
         cliente = { ...cliente, idRota: String(cliente.idRota).trim() };
         const anterior = this.getClienteByIdRota(cliente.idRota);
         this.db.run(`
-            INSERT INTO clientes (id_rota, id_cliente, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiro_id, ordem, ativo)
-            VALUES (?, ?, ?, COALESCE(NULLIF(?, ''), (SELECT logradouro FROM logradouro_legado WHERE id_rota = ?)), ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO clientes (id_rota, id_cliente, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiro_id, ordem, ativo, pj_id, endereco_proprio)
+            VALUES (?, ?, ?, COALESCE(NULLIF(?, ''), (SELECT logradouro FROM logradouro_legado WHERE id_rota = ?)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id_rota) DO UPDATE SET
                 id_cliente = COALESCE(NULLIF(excluded.id_cliente, ''), id_cliente),
                 cliente = excluded.cliente,
@@ -522,7 +626,7 @@ class AppDatabase {
                 telefone2 = excluded.telefone2,
                 roteiro_id = excluded.roteiro_id,
                 ordem = excluded.ordem,
-                ativo = excluded.ativo
+                ativo = excluded.ativo, pj_id = COALESCE(NULLIF(excluded.pj_id, ''), pj_id), endereco_proprio = excluded.endereco_proprio
         `, [
             cliente.idRota,
             cliente.idCliente || '',
@@ -536,7 +640,7 @@ class AppDatabase {
             this._normalizeNumero(cliente.Telefone2),
             cliente.roteiro_id,
             this._normalizeOrdem(cliente.Ordem),
-            cliente.ativo ? 1 : 0
+            cliente.ativo ? 1 : 0, cliente.pj_id || '', cliente.endereco_proprio ? 1 : 0
         ]);
         if (origemApp) {
             if (!anterior || Number(anterior.roteiro_id) !== Number(cliente.roteiro_id)) {
@@ -994,7 +1098,7 @@ class AppDatabase {
         return `APP-${(Number.isFinite(max) ? max : 0) + 1}`;
     }
 
-    criarPonto({ idRota, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiroId, ordem, ativo = true }) {
+    criarPonto({ idRota, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiroId, ordem, ativo = true, pj_id, endereco_proprio = false }) {
         const nome = this._requireNome(cliente, 'nome do cliente');
         if (!this.getRoteiros().some(r => r.id === Number(roteiroId))) throw new Error('Selecione um roteiro.');
         const id = String(idRota || '').trim() || this.gerarIdRotaApp();
@@ -1004,7 +1108,7 @@ class AppDatabase {
             Complemento: complemento || '', CEP: cep || '', Telefone1: telefone1 || '', Telefone2: telefone2 || '',
             roteiro_id: Number(roteiroId),
             Ordem: ordem === undefined || ordem === '' ? this.proximaOrdemRoteiro(roteiroId) : ordem,
-            ativo
+            ativo, pj_id, endereco_proprio
         }, { origemApp: true });
         return id;
     }

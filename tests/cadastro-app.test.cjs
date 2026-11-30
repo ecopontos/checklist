@@ -135,3 +135,53 @@ test('importacao ignora linhas com id_rota invalido e informa quais', async () =
   assert.equal(ponto(db, '1').cliente, 'Bom');
   assert.equal(ponto(db, '3').cliente, 'Outro bom');
 });
+
+test('cadastro local salva PJ e cria operação durável', async () => {
+  const db = await setup();
+  const pj = db.salvarEntidadeCadastro('pj', { nome: 'Acme', idPJ: 'LEG-1', endereco: 'Rua A', telefone1: '48999990000' });
+  assert.ok(pj.id);
+  assert.equal(db.listarEntidadesCadastro('pj')[0].nome, 'Acme');
+  const ops = db.listarOperacoesCadastroPendentes();
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].tipo, 'pj');
+  assert.equal(ops[0].id, pj.id);
+  assert.equal(ops[0].dados.nome, 'Acme');
+  assert.equal(typeof ops[0].revBase, 'number');
+});
+
+test('cadastro permite PF compartilhada e retirada isolada de vínculo', async () => {
+  const db = await setup();
+  const pj1 = db.salvarEntidadeCadastro('pj', { nome: 'A' });
+  const pj2 = db.salvarEntidadeCadastro('pj', { nome: 'B' });
+  const pf = db.salvarEntidadeCadastro('pf', { nome: 'Maria', telefone1: '48999990000' });
+  const v1 = db.salvarEntidadeCadastro('vinculo', { pj_id: pj1.id, pf_id: pf.id, TipoContato: 'Gestora' });
+  const v2 = db.salvarEntidadeCadastro('vinculo', { pj_id: pj2.id, pf_id: pf.id, TipoContato: 'Financeiro' });
+  assert.equal(db.listarEntidadesCadastro('vinculo').length, 2);
+  db.retirarEntidadeCadastro('vinculo', v1.id);
+  assert.equal(db.listarEntidadesCadastro('vinculo').length, 1);
+  assert.equal(db.listarEntidadesCadastro('vinculo')[0].id, v2.id);
+});
+
+test('retirada de PJ em uso devolve dependências ativas', async () => {
+  const db = await setup();
+  const pj = db.salvarEntidadeCadastro('pj', { nome: 'A' });
+  const roteiro = db.criarRoteiro('R');
+  db.criarPonto({ cliente: 'A', roteiroId: roteiro.id, pj_id: pj.id });
+  assert.throws(() => db.retirarEntidadeCadastro('pj', pj.id), error => {
+    assert.equal(error.code, 'CADASTRO_DEPENDENCIAS_ATIVAS');
+    assert.equal(error.dependencias.length, 1);
+    return true;
+  });
+});
+
+test('edição parcial preserva campos e vínculo não aceita PF retirada', async () => {
+  const db = await setup();
+  const pj = db.salvarEntidadeCadastro('pj', { nome: 'A', telefone1: '111', logradouro: 'Rua A' });
+  const pf = db.salvarEntidadeCadastro('pf', { nome: 'Maria' });
+  db.salvarEntidadeCadastro('pf', { id: pf.id, ativo: false });
+  assert.throws(() => db.salvarEntidadeCadastro('vinculo', { pj_id: pj.id, pf_id: pf.id }), /PJ e PF ativas/);
+  const edited = db.salvarEntidadeCadastro('pj', { id: pj.id, nome: 'B' });
+  assert.equal(edited.telefone1, '111');
+  assert.equal(edited.logradouro, 'Rua A');
+  assert.equal(edited.rev, 2);
+});
