@@ -23,6 +23,7 @@ document.addEventListener('click', event => {
         case 'selecionar-telefone': window.selectWhatsappPhone(Number(control.dataset.slot)); break;
         case 'abrir-whatsapp': window.openCurrentWhatsapp(); break;
         case 'confirmar-envio': window.confirmCurrentWhatsapp(); break;
+        case 'retomar-envio-adiado': window.resumeDeferredWhatsapp(control.dataset.itemId); break;
         case 'adiar-envio': window.deferCurrentWhatsapp(); break;
         case 'concluir-campanha': window.completeWhatsappCampaign(); break;
         case 'exportar-campanha': window.exportWhatsappCampaign(control.dataset.campaignId); break;
@@ -40,6 +41,9 @@ document.addEventListener('change', event => {
         case 'atualizar-periodo': window.refreshWhatsappQueue(); break;
         case 'alternar-ocorrencia':
             window.toggleWhatsappOccurrence(control.dataset.occurrenceId, control.checked);
+            break;
+        case 'alternar-destinatario':
+            window.toggleWhatsappRecipient(control.dataset.occurrenceId, control.dataset.candidateId, control.checked);
             break;
         case 'alternar-resolvidas': window.applyWhatsappFilters(); break;
     }

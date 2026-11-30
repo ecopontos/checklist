@@ -773,49 +773,75 @@ class AppDatabase {
     }
 
     getContatosWhatsapp(roteiroId) {
-        const roteiro = this.getRoteiros().find(r => r.id === roteiroId);
-        const roteiroNome = roteiro ? roteiro.nome : '';
-        const tipoResiduo = roteiro ? roteiro.tipo_residuo : '';
-        const clientes = this.getClientesByRoteiro(roteiroId).filter(c => c.ativo);
-
-        const contatos = [];
-        clientes.forEach(cliente => {
-            this._getWhatsappPhones(cliente).forEach(phone => {
-                contatos.push({
-                    idRota: cliente.id_rota,
-                    slot: phone.slot,
-                    nome: cliente.cliente,
-                    telefoneExibicao: phone.exibicao,
-                    telefoneDigits: phone.digits,
-                    roteiroNome,
-                    tipoResiduo
-                });
-            });
-        });
-        return contatos;
+        return this.getWhatsappContactDirectory(roteiroId).flatMap(parada =>
+            (parada.candidates || parada.phones).map(phone => ({
+                ...phone,
+                idRota: parada.idRota,
+                nome: phone.nome || parada.cliente,
+                telefoneExibicao: phone.exibicao,
+                telefoneDigits: phone.digits,
+                roteiroNome: parada.roteiroNome,
+                tipoResiduo: parada.tipoResiduo
+            }))
+        );
     }
 
-    getWhatsappContactDirectory() {
-        const res = this.db.exec(`
-            SELECT c.id_rota, c.cliente, c.telefone1, c.telefone2,
+    getWhatsappContactDirectory(roteiroId = null) {
+        const paradas = this._queryRows(`
+            SELECT c.id_rota, c.pj_id, c.cliente, c.telefone1, c.telefone2,
                 COALESCE(r.nome, '') AS roteiro_nome,
                 COALESCE(r.tipo_residuo, '') AS tipo_residuo
             FROM clientes c
             LEFT JOIN roteiros r ON r.id = c.roteiro_id
-            WHERE c.ativo = 1
+            WHERE c.ativo = 1 AND (? IS NULL OR c.roteiro_id = ?)
             ORDER BY COALESCE(r.nome, ''),
                 CAST(REPLACE(TRIM(c.ordem), ',', '.') AS REAL), c.id_rota COLLATE NOCASE
-        `);
-        if (!res.length) return [];
-        return res[0].values.map(values => {
-            const cliente = Object.fromEntries(res[0].columns.map((column, index) => [column, values[index]]));
-            return {
-                idRota: String(cliente.id_rota),
-                cliente: cliente.cliente,
-                roteiroNome: cliente.roteiro_nome,
-                tipoResiduo: cliente.tipo_residuo,
-                phones: this._getWhatsappPhones(cliente)
+        `, [roteiroId, roteiroId]);
+        const pjs = new Map();
+        const vinculos = new Map();
+        if (paradas.some(parada => parada.pj_id)) {
+            for (const pj of this._queryRows('SELECT id, nome, telefone1, telefone2 FROM cadastro_pj WHERE ativo = 1')) {
+                pjs.set(pj.id, pj);
+            }
+            for (const contato of this._queryRows(`
+                SELECT v.pj_id, v.id AS vinculo_id, v.tipo_contato, p.id AS pf_id,
+                       p.nome, p.telefone1, p.telefone2
+                FROM cadastro_vinculo v
+                JOIN cadastro_pf p ON p.id = v.pf_id AND p.ativo = 1
+                WHERE v.ativo = 1
+                ORDER BY p.nome COLLATE NOCASE, v.id
+            `)) {
+                if (!vinculos.has(contato.pj_id)) vinculos.set(contato.pj_id, []);
+                vinculos.get(contato.pj_id).push(contato);
+            }
+        }
+        return paradas.map(parada => {
+            const pj = pjs.get(parada.pj_id);
+            const contexto = {
+                idRota: String(parada.id_rota),
+                cliente: pj?.nome || parada.cliente,
+                roteiroNome: parada.roteiro_nome,
+                tipoResiduo: parada.tipo_residuo
             };
+            if (!parada.pj_id) return { ...contexto, phones: this._getWhatsappPhones(parada) };
+            const candidates = [];
+            if (pj) {
+                const add = (source, identity) => {
+                    const phones = this._getWhatsappPhones(source);
+                    if (identity.pfId && !phones.length) {
+                        phones.push({ slot: null, exibicao: source.telefone1 || source.telefone2 || '', digits: '' });
+                    }
+                    for (const phone of phones) {
+                        const candidateId = JSON.stringify([pj.id, identity.pfId || null, identity.vinculoId || null, phone.slot, phone.digits]);
+                        candidates.push({ ...phone, ...identity, candidateId, pjId: pj.id, pjNome: pj.nome });
+                    }
+                };
+                for (const pf of vinculos.get(pj.id) || []) {
+                    add(pf, { pfId: pf.pf_id, vinculoId: pf.vinculo_id, nome: pf.nome, papel: pf.tipo_contato });
+                }
+                add(pj, { nome: 'Telefone da PJ' });
+            }
+            return { ...contexto, pjId: parada.pj_id, candidates, phones: candidates.filter(phone => phone.digits) };
         });
     }
 
@@ -1669,7 +1695,12 @@ class AppDatabase {
     }
 
     _readWhatsappCampaignItem(row) {
+        const phones = JSON.parse(row.phones_snapshot);
+        const occurrenceIds = phones[0]?.occurrenceIds;
+        const duplicateOf = phones[0]?.duplicateOf;
         return {
+            ...(occurrenceIds ? { occurrenceIds } : {}),
+            ...(duplicateOf ? { duplicateOf } : {}),
             itemId: row.item_id,
             occurrenceId: row.occurrence_id,
             idRota: row.id_rota,
@@ -1678,7 +1709,7 @@ class AppDatabase {
             coletaData: row.coleta_data,
             intercorrencia: row.intercorrencia_snapshot,
             message: row.message_snapshot,
-            phones: JSON.parse(row.phones_snapshot),
+            phones,
             status: row.status,
             phoneSlot: row.phone_slot,
             phone: row.phone_snapshot,
@@ -1746,12 +1777,26 @@ class AppDatabase {
                 return {
                     slot: phone.slot,
                     exibicao: String(phone.exibicao ?? ''),
-                    digits: String(phone.digits).trim()
+                    digits: String(phone.digits).trim(),
+                    ...(Array.isArray(phone.recipients) && phone.recipients.length ? {
+                        recipients: phone.recipients.map(recipient => ({
+                            pjId: String(recipient.pjId ?? ''),
+                            pjNome: String(recipient.pjNome ?? ''),
+                            vinculoId: String(recipient.vinculoId ?? ''),
+                            pfId: String(recipient.pfId ?? ''),
+                            nome: String(recipient.nome ?? ''),
+                            papel: String(recipient.papel ?? ''),
+                            slot: recipient.slot,
+                            exibicao: String(recipient.exibicao ?? '')
+                        }))
+                    } : {})
                 };
             });
             return {
                 itemId: this._requireWhatsappId(source.itemId, 'ID do item'),
                 occurrenceId: this._requireWhatsappId(source.occurrenceId, 'ID da ocorrência'),
+                occurrenceIds: Array.isArray(source.occurrenceIds) ? source.occurrenceIds.map(id =>
+                    this._requireWhatsappId(id, 'ID da ocorrência')) : [],
                 idRota: this._requireWhatsappId(source.idRota, 'ID da rota'),
                 cliente: String(source.cliente ?? ''),
                 roteiro: String(source.roteiro ?? ''),
@@ -1767,6 +1812,40 @@ class AppDatabase {
         return { campaignId, messageTemplate, createdAt, items };
     }
 
+    _whatsappDestinationKey(item, digits) {
+        return JSON.stringify([item.idRota, item.message, digits]);
+    }
+
+    _groupWhatsappDestinations(items) {
+        const grouped = new Map();
+        const result = [];
+        for (const item of items) {
+            const phone = item.phones[0];
+            if (!phone?.recipients) {
+                result.push(item);
+                continue;
+            }
+            const key = this._whatsappDestinationKey(item, phone.digits);
+            const occurrenceIds = new Set([item.occurrenceId, ...item.occurrenceIds]);
+            const existing = grouped.get(key);
+            if (!existing) {
+                phone.occurrenceIds = [...occurrenceIds];
+                grouped.set(key, phone);
+                result.push(item);
+                continue;
+            }
+            existing.occurrenceIds = [...new Set([...existing.occurrenceIds, ...occurrenceIds])];
+            for (const recipient of phone.recipients) {
+                if (!existing.recipients.some(current => current.pjId === recipient.pjId &&
+                    current.vinculoId === recipient.vinculoId && current.pfId === recipient.pfId &&
+                    current.slot === recipient.slot && current.nome === recipient.nome)) {
+                    existing.recipients.push(recipient);
+                }
+            }
+        }
+        return result;
+    }
+
     createWhatsappCampaign(input) {
         const campaign = this._normalizeWhatsappCampaignInput(input);
         return this._persistAtomic(() => {
@@ -1776,22 +1855,44 @@ class AppDatabase {
             if (this._queryRows('SELECT campaign_id FROM whatsapp_campaigns WHERE campaign_id = ?', [campaign.campaignId]).length) {
                 throw new Error('ID de campanha já utilizado');
             }
+            const confirmed = new Map();
+            for (const row of this._queryRows("SELECT * FROM whatsapp_campaign_items WHERE status = 'confirmed'")) {
+                const sent = this._readWhatsappCampaignItem(row);
+                const key = this._whatsappDestinationKey(sent, sent.phone);
+                const list = confirmed.get(key) || [];
+                list.push(sent);
+                confirmed.set(key, list);
+            }
+            const items = this._groupWhatsappDestinations(campaign.items).filter(item => {
+                const phone = item.phones[0];
+                if (!phone?.recipients) return true;
+                const sent = confirmed.get(this._whatsappDestinationKey(item, phone.digits)) || [];
+                const earlier = new Set(sent.flatMap(entry => entry.occurrenceIds || [entry.occurrenceId]));
+                const newOccurrences = phone.occurrenceIds.filter(id => !earlier.has(id));
+                if (!newOccurrences.length) return false;
+                if (sent.length) phone.duplicateOf = sent[0].duplicateOf || sent[0].itemId;
+                return true;
+            });
+            if (!items.length) throw new Error('Os números selecionados já têm confirmação para esta mensagem.');
             this.db.run(`
                 INSERT INTO whatsapp_campaigns
                     (campaign_id, message_template, status, created_at)
                 VALUES (?, ?, 'active', ?)
             `, [campaign.campaignId, campaign.messageTemplate, campaign.createdAt]);
-            campaign.items.forEach(item => {
+            items.forEach(item => {
                 this.db.run(`
                     INSERT INTO whatsapp_campaign_items
                         (item_id, campaign_id, occurrence_id, id_rota, cliente_snapshot,
                          roteiro_snapshot, coleta_data, intercorrencia_snapshot,
-                         message_snapshot, phones_snapshot, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                         message_snapshot, phones_snapshot, status, phone_slot, phone_snapshot)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 `, [
                     item.itemId, campaign.campaignId, item.occurrenceId, item.idRota,
                     item.cliente, item.roteiro, item.coletaData, item.intercorrencia,
-                    item.message, JSON.stringify(item.phones)
+                    item.message, JSON.stringify(item.phones),
+                    item.phones[0]?.duplicateOf ? 'confirmed' : 'pending',
+                    item.phones[0]?.duplicateOf ? item.phones[0].slot : null,
+                    item.phones[0]?.duplicateOf ? item.phones[0].digits : null
                 ]);
             });
             return this._readWhatsappCampaign(this._queryRows(
@@ -1873,7 +1974,7 @@ class AppDatabase {
             if (!campaigns.length) throw new Error('Campanha ativa não encontrada');
             const pending = this._queryRows(`
                 SELECT item_id FROM whatsapp_campaign_items
-                WHERE campaign_id = ? AND status = 'pending' LIMIT 1
+                WHERE campaign_id = ? AND status IN ('pending', 'opened') LIMIT 1
             `, [normalizedId]);
             if (pending.length) throw new Error('Itens pending impedem concluir a campanha');
             this.db.run(`
@@ -1885,10 +1986,52 @@ class AppDatabase {
     }
 
     getConfirmedWhatsappOccurrenceIds() {
-        return this._queryRows(`
-            SELECT DISTINCT occurrence_id FROM whatsapp_campaign_items
-            WHERE status = 'confirmed' ORDER BY occurrence_id
-        `).map(row => row.occurrence_id);
+        const confirmedLegacy = new Set();
+        const confirmedDestinations = new Set();
+        const selectedDestinations = new Map();
+        for (const row of this._queryRows('SELECT * FROM whatsapp_campaign_items')) {
+            const item = this._readWhatsappCampaignItem(row);
+            const phone = item.phones[0];
+            if (item.status === 'confirmed') {
+                confirmedDestinations.add(this._whatsappDestinationKey(item, item.phone));
+                if (!phone?.recipients) confirmedLegacy.add(item.occurrenceId);
+            }
+            if (!phone?.recipients) continue;
+            const key = this._whatsappDestinationKey(item, phone.digits);
+            for (const occurrenceId of item.occurrenceIds || [item.occurrenceId]) {
+                if (!selectedDestinations.has(occurrenceId)) selectedDestinations.set(occurrenceId, new Set());
+                selectedDestinations.get(occurrenceId).add(key);
+            }
+        }
+        for (const [occurrenceId, destinations] of selectedDestinations) {
+            if ([...destinations].every(key => confirmedDestinations.has(key))) confirmedLegacy.add(occurrenceId);
+            else confirmedLegacy.delete(occurrenceId);
+        }
+        return [...confirmedLegacy].sort();
+    }
+
+    getDeferredWhatsappItems() {
+        const rows = this._queryRows(`
+            SELECT i.* FROM whatsapp_campaign_items i
+            JOIN whatsapp_campaigns c ON c.campaign_id = i.campaign_id
+            WHERE i.status = 'confirmed' OR (i.status = 'deferred' AND c.status = 'completed')
+            ORDER BY i.rowid DESC
+        `).map(row => this._readWhatsappCampaignItem(row));
+        const confirmed = new Set(rows.filter(item => item.status === 'confirmed')
+            .map(item => this._whatsappDestinationKey(item, item.phone)));
+        const dismissed = new Set(this.getDismissedWhatsappOccurrenceIds());
+        const deferred = new Map();
+        for (const item of rows) {
+            const phone = item.phones[0];
+            if (item.status !== 'deferred' || !phone?.recipients) continue;
+            const key = this._whatsappDestinationKey(item, phone.digits);
+            const occurrenceIds = (item.occurrenceIds || [item.occurrenceId]).filter(id => !dismissed.has(id));
+            if (!confirmed.has(key) && !deferred.has(key) && occurrenceIds.length) {
+                const occurrenceId = occurrenceIds.includes(item.occurrenceId) ? item.occurrenceId : occurrenceIds[0];
+                deferred.set(key, { ...item, occurrenceId, occurrenceIds });
+            }
+        }
+        return [...deferred.values()];
     }
 
     dismissWhatsappOccurrence(occurrenceId, at) {

@@ -481,12 +481,16 @@
       <p id="queueSelection" class="queue-meta" aria-live="polite"></p>
       <div id="queueList"></div>
     </section>
+    <section id="deferredWhatsappPanel" class="queue-panel" hidden>
+      <h2>Envios adiados</h2>
+      <div id="deferredWhatsappList"></div>
+    </section>
     <section id="campaignComposer" class="queue-panel">
       <h2>Preparar campanha</h2>
       <label for="campaignMessage">Mensagem para os itens selecionados</label>
       <textarea id="campaignMessage">Olá, {nome}! Na coleta de {residuo} do dia {data}, registramos: {intercorrencia}. Podemos conversar sobre isso?</textarea>
       <p class="tag-hint">Tags: <code>{nome}</code> <code>{intercorrencia}</code> <code>{data}</code> <code>{residuo}</code></p>
-      <p class="hint">Cada ocorrência é um envio, mesmo quando o cliente tem dois telefones. Escolha o telefone ao abrir.</p>
+      <p class="hint">Selecione os destinatários em cada ocorrência. Números iguais recebem a mesma mensagem uma vez por parada.</p>
       <button id="startCampaignButton" class="btn btn-primary" data-action="iniciar-campanha" disabled>Iniciar campanha</button>
     </section>
     <p id="campaignError" class="queue-error" role="alert" hidden></p>
@@ -497,7 +501,7 @@
         <h3 id="campaignClient"></h3>
         <p id="campaignOccurrence"></p>
         <p id="campaignStatus" aria-live="polite"></p>
-        <p class="hint">Escolha um telefone:</p>
+        <p class="hint">Destinatário do envio:</p>
         <div id="campaignPhones" class="queue-actions"></div>
         <pre id="campaignPreview"></pre>
         <div class="queue-actions">

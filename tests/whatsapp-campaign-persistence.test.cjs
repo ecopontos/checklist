@@ -283,3 +283,78 @@ test('resolver valida identificador e timestamp', async () => {
   assert.throws(() => db.dismissWhatsappOccurrence('', '2026-11-05T12:00:00.000Z'), /ocorr|id/i);
   assert.throws(() => db.dismissWhatsappOccurrence('occ-1', 'nao-e-data'), /data|inválid/i);
 });
+
+
+test('repetir campanha parcial mantém só o número ainda sem confirmação para a mesma mensagem', async () => {
+  const { db } = await setup();
+  const first = item({ phones: [{ ...item().phones[0], recipients: [{ pjId: 'pj1', nome: 'Ana' }] }] });
+  const second = item({ itemId: 'item-2',
+    phones: [{ slot: 1, digits: '5548988880000', recipients: [{ pjId: 'pj1', nome: 'Bia' }] }] });
+  db.createWhatsappCampaign(campaign({ items: [first, second] }));
+  db.transitionWhatsappCampaignItem(first.itemId, 'opened', {
+    phoneSlot: 1, phone: first.phones[0].digits, at: '2026-09-18T12:00:00Z'
+  });
+  db.transitionWhatsappCampaignItem(first.itemId, 'confirmed', { at: '2026-09-18T12:01:00Z' });
+  db.transitionWhatsappCampaignItem(second.itemId, 'deferred');
+  db.completeWhatsappCampaign('campaign-1', '2026-09-18T12:02:00Z');
+  assert.equal(db.getConfirmedWhatsappOccurrenceIds().length, 0);
+
+  const retry = db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2',
+    items: [{ ...first, itemId: 'retry-1' }, { ...second, itemId: 'retry-2' }]
+  }));
+  assert.deepEqual(Array.from(retry.items, entry => entry.itemId), ['retry-2']);
+});
+
+
+test('confirmar novo destinatário não oculta outro que ficou adiado', async () => {
+  const { db } = await setup();
+  const date = '2026-09-18T12:00:00Z';
+  const destination = (itemId, digits) => item({ itemId,
+    phones: [{ slot: 1, digits, recipients: [{ nome: itemId }] }] });
+  const send = entry => {
+    db.transitionWhatsappCampaignItem(entry.itemId, 'opened', { phoneSlot: 1, phone: entry.phones[0].digits, at: date });
+    db.transitionWhatsappCampaignItem(entry.itemId, 'confirmed', { at: date });
+  };
+  const a = destination('a', '5548999990000');
+  const b = destination('b', '5548988880000');
+  const c = destination('c', '5548977770000');
+  db.createWhatsappCampaign(campaign({ items: [a, b] }));
+  send(a);
+  db.transitionWhatsappCampaignItem(b.itemId, 'deferred');
+  db.completeWhatsappCampaign('campaign-1', date);
+  db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2', items: [c] }));
+  send(c);
+  assert.deepEqual(Array.from(db.getConfirmedWhatsappOccurrenceIds()), []);
+  db.completeWhatsappCampaign('campaign-2', date);
+  const retry = { ...b, itemId: 'b-retry' };
+  db.createWhatsappCampaign(campaign({ campaignId: 'campaign-3', items: [retry] }));
+  send(retry);
+  assert.deepEqual(Array.from(db.getConfirmedWhatsappOccurrenceIds()), ['occ-1']);
+});
+
+test('mesma mensagem e número em uma parada compartilham envio entre ocorrências', async () => {
+  const { db } = await setup();
+  const date = '2026-09-18T12:00:00Z';
+  const original = item({ phones: [{ ...item().phones[0], recipients: [{ nome: 'Ana' }] }] });
+  const other = { ...original, itemId: 'item-2', occurrenceId: 'occ-2',
+    phones: [{ ...original.phones[0], recipients: [{ nome: 'Bia' }] }] };
+  const created = db.createWhatsappCampaign(campaign({ items: [original, other] }));
+  assert.equal(created.items.length, 1);
+  assert.deepEqual(Array.from(created.items[0].occurrenceIds), ['occ-1', 'occ-2']);
+  assert.deepEqual(Array.from(created.items[0].phones[0].recipients, r => r.nome), ['Ana', 'Bia']);
+  db.transitionWhatsappCampaignItem(original.itemId, 'opened', { phoneSlot: 1, phone: original.phones[0].digits, at: date });
+  db.transitionWhatsappCampaignItem(original.itemId, 'confirmed', { at: date });
+  assert.deepEqual(Array.from(db.getConfirmedWhatsappOccurrenceIds()), ['occ-1', 'occ-2']);
+  db.completeWhatsappCampaign('campaign-1', date);
+  const later = db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2', items: [
+    { ...original, itemId: 'item-3', occurrenceId: 'occ-3' },
+    { ...original, itemId: 'item-4', occurrenceId: 'occ-4', message: 'Outra mensagem' },
+    { ...original, itemId: 'item-5', occurrenceId: 'occ-5', idRota: '43' }
+  ] }));
+  assert.deepEqual(Array.from(later.items, entry => [entry.occurrenceId, entry.status]),
+    [['occ-3', 'confirmed'], ['occ-4', 'pending'], ['occ-5', 'pending']]);
+  assert.deepEqual(Array.from(db.getConfirmedWhatsappOccurrenceIds()), ['occ-1', 'occ-2', 'occ-3']);
+  assert.equal(later.items[0].duplicateOf, original.itemId);
+  assert.equal(later.items[0].openedAt, null);
+  assert.equal(later.items[0].confirmedAt, null);
+});
