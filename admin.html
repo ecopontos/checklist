@@ -281,7 +281,8 @@
 
                 <div style="display: flex; flex-direction: column; gap: 6px;">
                     <span class="gas-version-status" id="cadastroSyncStatus">Cadastro compartilhado: não sincronizado nesta sessão</span>
-                    <button class="btn btn-outline" onclick="syncCadastroAgora()">Sincronizar cadastro (pontos e roteiros do app)</button>
+                    <button class="btn btn-outline" onclick="syncCadastroAgora()">Sincronizar clientes, pontos e roteiros</button>
+                    <a href="clientes.html">Consultar pendências e conflitos de clientes</a>
                 </div>
 
                 <div style="display: flex; gap: 10px;">
@@ -543,15 +544,17 @@
             status.className = 'gas-version-status';
             status.textContent = 'Cadastro compartilhado: sincronizando...';
             const result = await syncCadastro(db);
+            const clientesPendentes = db.listarOperacoesCadastroPendentes().length;
             if (result.ok) {
                 status.className = 'gas-version-status compatible';
                 status.textContent = `Cadastro compartilhado: ${result.enviados} enviado(s), ${result.recebidos} recebido(s)` +
                     (result.excluidos ? `, ${result.excluidos} excluído(s)` : '') +
-                    (result.invalidos ? `, ${result.invalidos} descartado(s) por dados inválidos` : '');
+                    (result.invalidos ? `, ${result.invalidos} descartado(s) por dados inválidos` : '') +
+                    (clientesPendentes ? ` · ${clientesPendentes} alteração(ões) de clientes pendente(s)` : '');
                 updateStats();
             } else {
                 status.className = 'gas-version-status error';
-                status.textContent = `Cadastro compartilhado: ${result.error} (${db.getCadastroPendenteCount()} pendente(s))`;
+                status.textContent = `Cadastro compartilhado: ${result.error} (${db.getCadastroPendenteCount() + clientesPendentes} pendente(s))`;
             }
         };
 

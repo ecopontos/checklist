@@ -672,7 +672,7 @@ class AppDatabase {
         const dependencias = tipo === 'pj'
             ? this._queryRows("SELECT id_rota AS id, 'ponto' AS tipo FROM clientes WHERE pj_id = ? AND ativo = 1", [id])
                 .concat(this._queryRows('SELECT id FROM cadastro_vinculo WHERE pj_id = ? AND ativo = 1', [id]).map(row => ({ ...row, tipo: 'vinculo' })))
-            : tipo === 'pf' ? this._queryRows('SELECT id FROM cadastro_vinculo WHERE pf_id = ? AND ativo = 1', [id]) : [];
+            : tipo === 'pf' ? this._queryRows("SELECT id, 'vinculo' AS tipo FROM cadastro_vinculo WHERE pf_id = ? AND ativo = 1", [id]) : [];
         if (dependencias.length) { const error = new Error('Entidade possui dependências ativas.'); error.code = 'CADASTRO_DEPENDENCIAS_ATIVAS'; error.dependencias = dependencias; throw error; }
         return this._persistAtomic(() => {
             const agora = new Date().toISOString();

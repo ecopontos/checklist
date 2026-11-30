@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b1220">
+    <title>Clientes e contatos</title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="stylesheet" href="theme.css">
+    <script src="theme.js"></script>
+    <script src="pwa.js" defer></script>
+    <script src="config.js"></script>
+    <script src="config.local.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #0f172a; color: #e2e8f0; font: 16px system-ui, sans-serif; }
+        a { color: var(--primary, #38bdf8); }
+        main { max-width: 1080px; padding: 24px; margin: auto; }
+        .page-nav, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+        .workspace { display: grid; grid-template-columns: minmax(240px, 1fr) 2fr; gap: 16px; }
+        .card { background: var(--surface, #1e293b); border: 1px solid var(--card-border, #334155); border-radius: 12px; padding: 16px; margin-block: 12px; }
+        h1, h2, h3 { margin: 0 0 12px; }
+        label { display: grid; gap: 4px; }
+        .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; }
+        input, select, button { font: inherit; padding: 8px; border-radius: 6px; border: 1px solid #64748b; }
+        input, select { background: #0f172a; color: inherit; width: 100%; }
+        button { background: #e2e8f0; color: #0f172a; cursor: pointer; }
+        button:disabled { opacity: .6; cursor: default; }
+        button[type=submit] { background: #38bdf8; }
+        ul { padding-inline-start: 20px; }
+        li { margin-block: 6px; }
+        .actions { margin-block: 12px; }
+        .actions label { flex: 1; min-width: 155px; }
+        #pessoas { list-style: none; padding: 0; }
+        #pessoas button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+        #pessoas button[aria-current=true] { background: #bae6fd; }
+        #mensagem { white-space: pre-line; }
+        .comparacao { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; overflow-wrap: anywhere; }
+        @media (max-width: 650px) { .workspace { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+    <main id="clientesApp">
+        <nav class="page-nav">
+            <a href="index.html">🏠 Início</a>
+            <a href="roteiros.html">📍 Roteiros</a>
+            <span class="active" aria-current="page" data-clientes>Clientes</span>
+            <a href="admin.html">⚙️ Admin</a>
+        </nav>
+        <h1>Clientes e contatos</h1>
+        <div class="actions">
+            <button id="sincronizarClientes" type="button" disabled>Sincronizar</button>
+            <span id="statusClientes" role="status">Abrindo cadastro neste aparelho…</span>
+        </div>
+        <section id="conflitosClientes" class="card" hidden>
+            <h2>Conflitos de sincronização</h2>
+            <div id="conflitosLista"></div>
+        </section>
+        <p id="mensagem" role="status"></p>
+        <div class="workspace">
+            <section class="card" aria-labelledby="buscaTitulo">
+                <h2 id="buscaTitulo">Buscar cadastro</h2>
+                <div class="actions">
+                    <label>Cadastro
+                        <select id="tipoPessoa">
+                            <option value="pj">Pessoa jurídica (PJ)</option>
+                            <option value="pf">Pessoa física (PF)</option>
+                        </select>
+                    </label>
+                    <label>Nome, telefone ou endereço <input id="buscaPessoa" type="search"></label>
+                    <button id="novaPessoa" type="button" disabled>Novo cadastro</button>
+                </div>
+                <ul id="pessoas"></ul>
+                <button id="maisPessoas" type="button" hidden>Mostrar mais</button>
+            </section>
+            <section id="editorPessoa" class="card" hidden>
+                <h2 id="pessoaTitulo"></h2>
+                <form id="pessoaForm">
+                    <div class="fields">
+                        <label>Nome <input name="nome" required></label>
+                        <label>Tipo <input name="tipo"></label>
+                        <label>Endereço <input name="endereco"></label>
+                        <label>Logradouro <input name="logradouro"></label>
+                        <label>Número <input name="numero"></label>
+                        <label>Complemento <input name="complemento"></label>
+                        <label>CEP <input name="cep"></label>
+                        <label><span id="telefoneLabel">Telefone 1</span><input name="telefone1" type="tel"></label>
+                        <label><span id="telefoneAlternativoLabel">Telefone 2</span><input name="telefone2" type="tel"></label>
+                        <label id="unidadesCampo">Unidades <input name="unidades"></label>
+                    </div>
+                    <div class="actions">
+                        <button type="submit">Salvar</button>
+                        <button id="retirarPessoa" type="button">Retirar cadastro</button>
+                    </div>
+                </form>
+                <section id="vinculosPessoa" hidden>
+                    <h3 id="vinculosTitulo"></h3>
+                    <ul id="vinculosLista"></ul>
+                    <form id="vinculoForm" class="actions">
+                        <label><span id="buscaVinculoLabel"></span><input id="buscaVinculo" type="search"></label>
+                        <label><span id="escolhaVinculoLabel"></span><select id="pessoaVinculo" required></select></label>
+                        <label>Papel no vínculo <input id="papelVinculo"></label>
+                        <button type="submit">Vincular</button>
+                    </form>
+                </section>
+            </section>
+        </div>
+    </main>
+    <script src="vendor/sql-wasm.js"></script>
+    <script src="nav-menu.js"></script>
+    <script type="module" src="clientes.js"></script>
+</body>
+</html>

@@ -55,3 +55,7 @@ test('manifest aponta para icones existentes, incluindo maskable', () => {
   assert.ok(manifest.icons.some(i => i.purpose === 'any' && i.sizes === '192x192'));
   assert.ok(fs.existsSync(manifest.start_url));
 });
+
+test('o cadastro de clientes reabre offline', () => {
+  for (const file of ['clientes.html', 'clientes.js']) assert.ok(precache.includes(file), file);
+});

@@ -474,7 +474,7 @@
     <div id="editModal" class="modal">
         <div class="modal-content">
             <h2 id="modalTitle">Editar Ponto</h2>
-            <p class="subtitle" style="font-size: 0.8rem;">
+            <p id="edicaoLegadoNota" class="subtitle" style="font-size: 0.8rem;">
                 Dados do cliente (nome, endereço, telefone) valem para <strong>todos os roteiros</strong> do cliente.
                 Ordem e status são deste roteiro. Para mudar a sequência, feche este formulário e use <strong>Organizar roteiro</strong>.
                 Alterações feitas aqui não são desfeitas pela importação do CSV do Access.
@@ -484,7 +484,16 @@
                     <label>ID Rota</label>
                     <input type="text" id="f_idRota" placeholder="Gerado automaticamente">
                 </div>
-                <div class="form-group">
+                <div class="form-group" id="escolhaPj" hidden>
+                    <label for="f_buscaPj">Buscar pessoa jurídica</label>
+                    <input type="search" id="f_buscaPj" placeholder="Nome, telefone ou endereço">
+                    <label for="f_pj">Pessoa jurídica</label>
+                    <select id="f_pj"></select>
+                    <a href="clientes.html">Gerenciar clientes e contatos</a>
+                    <label id="enderecoProprioLabel"><input type="checkbox" id="f_enderecoProprio" style="width:auto"> Usar endereço próprio nesta parada</label>
+                    <p id="enderecoCadastro" class="subtitle"></p>
+                </div>
+                <div class="form-group" id="nomeLegado">
                     <label>Cliente</label>
                     <input type="text" id="f_cliente" required>
                 </div>
@@ -506,11 +515,11 @@
                     <input type="text" id="f_cep">
                     <small id="cepStatus" role="status" style="color: var(--text-dim, #888); font-size: 0.75rem;"></small>
                 </div>
-                <div class="form-group">
+                <div class="form-group" id="telefone1Legado">
                     <label>Telefone 1</label>
                     <input type="text" id="f_telefone1">
                 </div>
-                <div class="form-group">
+                <div class="form-group" id="telefone2Legado">
                     <label>Telefone 2</label>
                     <input type="text" id="f_telefone2">
                 </div>
@@ -586,7 +595,12 @@
     <script src="vendor/sql-wasm.js"></script>
     <script type="module">
         import db, { idRotaValido } from './database.js';
-        import { syncPendingRoteiroChanges, syncPendingClienteChanges, syncCadastro } from './google-sync.js';
+        import { getGasUrl, syncPendingRoteiroChanges, syncPendingClienteChanges, syncCadastro } from './google-sync.js';
+        import { buscarPessoas, camposPontoComPj, dadosDoPontoMudaram, pontoTemEnderecoProprio, rotuloPessoa } from './clientes.js';
+
+        const urlCadastro = getGasUrl();
+        const chaveModoCadastro = 'app3_cadastro_migrado:' + urlCadastro;
+        let cadastroMigrado = Boolean(urlCadastro) && localStorage.getItem(chaveModoCadastro) !== 'false';
 
         const organizerState = {
             routeId: '',
@@ -650,10 +664,18 @@
             const status = document.getElementById('cadastroStatus');
             status.textContent = '☁ Sincronizando cadastro…';
             const result = await syncCadastro(db);
+            if (typeof result.migrado === 'boolean') {
+                cadastroMigrado = result.migrado;
+                localStorage.setItem(chaveModoCadastro, String(cadastroMigrado));
+                if (document.getElementById('editModal').style.display === 'flex') listarPjs();
+            }
             if (result.recebidos || result.excluidos) renderRoteiros();
             if (result.recebidos || result.excluidos || result.clientesSincronizados) renderClients();
-            if (result.ok) {
+            const clientesPendentes = db.listarOperacoesCadastroPendentes().length;
+            if (result.ok && !clientesPendentes) {
                 status.textContent = '☁ Cadastro sincronizado';
+            } else if (result.ok) {
+                status.textContent = clientesPendentes + ' alteração(ões) de clientes aguardando envio. Consulte Clientes.';
             } else if (result.skipped) {
                 status.textContent = 'Cadastro salvo só neste aparelho (configure a URL e o token na tela Admin para compartilhar).';
             } else {
@@ -979,13 +1001,63 @@
         window.openImportModal = () => document.getElementById('importModal').style.display = 'flex';
         window.closeModal = (id) => document.getElementById(id).style.display = 'none';
         
+        const formPj = document.getElementById('f_pj');
+        const buscaPj = document.getElementById('f_buscaPj');
+        const enderecoProprio = document.getElementById('f_enderecoProprio');
+        const camposEndereco = ['logradouro', 'numero', 'complemento', 'cep'];
+        let pontoEditado = null;
+        let pjsDisponiveis = [];
+
+        function pjObrigatoria() {
+            return Boolean(pontoEditado?.pj_id || (!pontoEditado && cadastroMigrado));
+        }
+
+        function listarPjs(selecionada = formPj.value) {
+            pjsDisponiveis = buscarPessoas(db, 'pj', buscaPj.value);
+            if (selecionada && !pjsDisponiveis.some(p => p.id === selecionada)) {
+                const atual = db.listarEntidadesCadastro('pj', { incluirRetirados: true }).find(p => p.id === selecionada);
+                if (atual) pjsDisponiveis.unshift(atual);
+            }
+            formPj.replaceChildren(new Option(pjObrigatoria() ? 'Selecione uma PJ' : 'Parada sem PJ vinculada', ''),
+                ...pjsDisponiveis.map(p => new Option(rotuloPessoa(p) + (p.ativo ? '' : ' (retirada)'), p.id)));
+            formPj.value = pjsDisponiveis.some(p => p.id === selecionada) ? selecionada : '';
+            atualizarCamposPj();
+        }
+
+        function atualizarCamposPj() {
+            const pj = pjsDisponiveis.find(p => p.id === formPj.value);
+            const legado = !pj && !pjObrigatoria();
+            const nome = document.getElementById('f_cliente');
+            nome.required = legado;
+            formPj.required = pjObrigatoria();
+            for (const id of ['nomeLegado', 'telefone1Legado', 'telefone2Legado', 'edicaoLegadoNota']) {
+                document.getElementById(id).hidden = !legado;
+            }
+            document.getElementById('enderecoProprioLabel').hidden = !pj;
+            for (const campo of camposEndereco) {
+                document.getElementById('f_' + campo).closest('.form-group').hidden = !(legado || (pj && enderecoProprio.checked));
+            }
+            const endereco = pj && [pj.logradouro || pj.endereco, pj.numero, pj.complemento, pj.cep].filter(Boolean).join(', ');
+            const resumo = document.getElementById('enderecoCadastro');
+            resumo.hidden = !pj || enderecoProprio.checked;
+            resumo.textContent = endereco ? 'Endereço cadastral — ' + endereco : 'Endereço cadastral em branco';
+        }
+
+        function prepararPj(ponto = null) {
+            pontoEditado = ponto;
+            document.getElementById('escolhaPj').hidden = false;
+            buscaPj.value = '';
+            enderecoProprio.checked = pontoTemEnderecoProprio(ponto);
+            listarPjs(ponto?.pj_id || '');
+        }
+
+        buscaPj.addEventListener('input', () => listarPjs());
+        formPj.addEventListener('change', atualizarCamposPj);
+        enderecoProprio.addEventListener('change', atualizarCamposPj);
+
         window.editItem = (idRota) => {
-            const res = db.db.exec("SELECT * FROM clientes WHERE id_rota = ?", [idRota]);
-            if (res.length) {
-                const v = res[0].values[0];
-                const cols = res[0].columns;
-                const row = {};
-                cols.forEach((c, i) => row[c] = v[i]);
+            const row = db.getClienteByIdRota(idRota, { resolverCadastro: false });
+            if (row) {
 
                 document.getElementById('f_idRota').value = row.id_rota;
                 document.getElementById('f_idRota').disabled = true;
@@ -1001,6 +1073,7 @@
                 document.getElementById('f_ordem').value = row.ordem;
                 document.getElementById('f_ordem').disabled = true;
                 document.getElementById('f_status').value = row.ativo;
+                prepararPj(row);
                 
                 document.getElementById('modalTitle').textContent = 'Editar Ponto';
                 document.getElementById('btnExcluirPonto').style.display = '';
@@ -1025,6 +1098,7 @@
             document.getElementById('f_ordem').disabled = false;
             document.getElementById('f_status').value = '1';
             document.getElementById('btnExcluirPonto').style.display = 'none';
+            prepararPj();
 
             document.getElementById('modalTitle').textContent = 'Novo Ponto';
             document.getElementById('editModal').style.display = 'flex';
@@ -1058,11 +1132,20 @@
         }
 
         window.toggleStatus = async (idRota, current) => {
+            const ponto = db.getClienteByIdRota(idRota);
+            if (ponto?.pj_id && current) {
+                const roteiro = db.getRoteiros().find(r => r.id === ponto.roteiro_id);
+                if (!confirm(`Inativar a parada ${idRota} (${ponto.cliente}) no roteiro "${roteiro?.nome || ponto.roteiro_id}"?`)) return;
+            }
+            if (ponto?.pj_id && !current && !db.listarEntidadesCadastro('pj').some(p => p.id === ponto.pj_id)) {
+                alert('Abra o editor da parada e selecione uma PJ ativa antes de reativá-la.');
+                return;
+            }
             db.db.run("UPDATE clientes SET ativo = ? WHERE id_rota = ?", [current ? 0 : 1, idRota]);
             db.marcarPontosEditados(idRota);
             renderClients();
             sincronizarCadastro();
-            await queueAndSyncAccessChange(idRota);
+            if (!ponto?.pj_id) await queueAndSyncAccessChange(idRota);
         };
 
         // Form Submit
@@ -1071,8 +1154,20 @@
             const idRotaInput = document.getElementById('f_idRota');
             const isExisting = idRotaInput.disabled;
             const existing = isExisting ? db.getClienteByIdRota(idRotaInput.value, { resolverCadastro: false }) : null;
+            if (isExisting && !existing) {
+                alert('A parada foi excluída durante esta edição.');
+                closeModal('editModal');
+                renderClients();
+                return;
+            }
+            if (existing && dadosDoPontoMudaram(pontoEditado, existing)) {
+                alert('Os dados da parada mudaram durante esta edição. Abra a parada novamente para conferir as alterações.');
+                return;
+            }
             const idCliente = document.getElementById('f_idCliente').value;
-            const roteiroId = Number(document.getElementById('f_roteiro').value);
+            const roteiroSelecionado = Number(document.getElementById('f_roteiro').value);
+            const roteiroId = existing && roteiroSelecionado === Number(pontoEditado?.roteiro_id)
+                ? existing.roteiro_id : roteiroSelecionado;
             const form = {
                 Cliente: document.getElementById('f_cliente').value,
                 'Número': document.getElementById('f_numero').value,
@@ -1083,6 +1178,38 @@
             };
             const logradouro = document.getElementById('f_logradouro').value.trim();
             const ativo = document.getElementById('f_status').value == '1';
+
+            if (formPj.value || pjObrigatoria()) {
+                try {
+                    const ponto = camposPontoComPj(db, formPj.value, enderecoProprio.checked, {
+                        logradouro, numero: form['Número'], complemento: form.Complemento, cep: form.CEP
+                    }, { permitirPjRetirada: !ativo && existing?.pj_id === formPj.value });
+                    const ordem = document.getElementById('f_ordem').value;
+                    if (!existing) {
+                        db.criarPonto({ idRota: idRotaInput.value, roteiroId, ordem, ativo, ...ponto });
+                    } else {
+                        db.upsertCliente({
+                            idRota: existing.id_rota, idCliente,
+                            Cliente: ponto.cliente, logradouro: ponto.logradouro, 'Número': ponto.numero,
+                            Complemento: ponto.complemento, CEP: ponto.cep,
+                            Telefone1: existing.telefone1, Telefone2: existing.telefone2,
+                            roteiro_id: roteiroId, ativo,
+                            Ordem: Number(existing.roteiro_id) === roteiroId ? existing.ordem : db.proximaOrdemRoteiro(roteiroId),
+                            pj_id: ponto.pj_id, endereco_proprio: ponto.endereco_proprio
+                        }, { origemApp: true });
+                        if (!ponto.logradouro && existing.logradouro) {
+                            db.db.run("UPDATE clientes SET logradouro = '' WHERE id_rota = ?", [existing.id_rota]);
+                            db.save();
+                        }
+                    }
+                    closeModal('editModal');
+                    renderClients();
+                    sincronizarCadastro();
+                } catch (error) {
+                    alert(error.message);
+                }
+                return;
+            }
 
             if (!isExisting) {
                 try {
@@ -1109,7 +1236,7 @@
                     idCliente,
                     logradouro,
                     roteiro_id: roteiroId,
-                    Ordem: mudouRoteiro ? db.proximaOrdemRoteiro(roteiroId) : Number(document.getElementById('f_ordem').value),
+                    Ordem: mudouRoteiro ? db.proximaOrdemRoteiro(roteiroId) : existing.ordem,
                     ativo,
                     ...form
                 }, { origemApp: true });
@@ -1172,7 +1299,8 @@
             const id = document.getElementById('f_idRota').value;
             const ponto = db.getClienteByIdRota(id);
             if (!ponto) return;
-            if (!confirm(`Excluir o ponto ${id} (${ponto.cliente})? A importação do Access não o trará de volta.`)) return;
+            const roteiro = db.getRoteiros().find(r => r.id === ponto.roteiro_id);
+            if (!confirm(`Excluir a parada ${id} (${ponto.cliente}) do roteiro "${roteiro?.nome || ponto.roteiro_id}"?`)) return;
             try {
                 db.excluirPonto(id);
             } catch (error) {
