@@ -153,6 +153,9 @@ export async function checkAndImportRoteiros(db) {
     }
 
     try {
+        if (data.cadastroMigrado === true) {
+            return { checked: true, updated: false, cadastroMigrado: true };
+        }
         if (!data.ok) {
             return { checked: true, updated: false, error: data.error };
         }
@@ -550,13 +553,16 @@ export function syncNovidadesRoteiro(db, roteiroId) {
     return task;
 }
 
-export function syncCadastro(db) {
+export function syncCadastro(db, { importarCsv = false } = {}) {
     const current = cadastroSyncs.get(db);
-    if (current) return current;
-    const task = runCadastroSync_(db)
+    if (current) {
+        if (!importarCsv || current.importarCsv) return current.task;
+        return current.task.then(result => result.migrado ? result : syncCadastro(db, { importarCsv: true }));
+    }
+    const task = runCadastroSync_(db, importarCsv)
         .catch(error => ({ ok: false, error: error.message }))
         .finally(() => cadastroSyncs.delete(db));
-    cadastroSyncs.set(db, task);
+    cadastroSyncs.set(db, { importarCsv, task });
     return task;
 }
 
@@ -579,19 +585,43 @@ async function postCadastro_(url, body) {
     }
 }
 
-async function runCadastroSync_(db) {
+async function runCadastroSync_(db, importarCsv) {
     const url = getGasUrl();
     if (!url) return { ok: false, skipped: true, error: 'URL do GAS não configurada' };
+    const status = await getGasStatus();
+    if (!status.ok) return status;
+    const migrado = status.cadastroMigrado === true;
+    let csv;
+    if (!migrado && importarCsv) {
+        csv = await checkAndImportRoteiros(db);
+    }
     const token = getGasRouteToken();
-    if (!token) return { ok: false, skipped: true, error: 'Token de alterações não configurado' };
+    if (!token) return { ok: false, skipped: true, csv, migrado, error: 'Token de alterações não configurado' };
 
-    const total = { enviados: 0, recebidos: 0, excluidos: 0, invalidos: 0, avisos: [] };
+    const total = { enviados: 0, recebidos: 0, excluidos: 0, invalidos: 0, avisos: [], csv, migrado, clientesSincronizados: false };
+    const opsPjConsideradas = new Set();
+    const pontosRetidos = new Set();
+    let erroPonto;
     for (let round = 0; round < CADASTRO_MAX_ROUNDS; round++) {
-        const pendente = db.getCadastroPendente({ maxPontos: 200, maxRoteiros: 100 });
+        const novasPjs = db.listarOperacoesCadastroPendentes().filter(op => op.tipo === 'pj' && !opsPjConsideradas.has(op.opId));
+        if ((round === 0 && (migrado || status.clientesConfigurado)) || novasPjs.length) {
+            novasPjs.forEach(op => opsPjConsideradas.add(op.opId));
+            const clientes = await syncClientes(db);
+            if (!clientes.ok && (migrado || novasPjs.length)) return { ...clientes, ...total };
+            total.clientesSincronizados ||= clientes.ok;
+        }
+        const pendente = db.getCadastroPendente({
+            maxPontos: 200, maxRoteiros: 100, somentePjsConfirmadas: true, ignorarPontos: pontosRetidos
+        });
+        if (status.pontosVinculados !== true && pendente.pontos.some(p => p.pj_id)) {
+            return { ok: false, error: 'O GAS precisa oferecer suporte a paradas vinculadas à PJ.', ...total,
+                pendentes: db.getCadastroPendenteCount() };
+        }
         const result = await postCadastro_(url, {
             action: 'cadastroSync',
             token,
             since: db.getCadastroRev(),
+            incluirRevZero: round === 0,
             origem: db.getDeviceId(),
             pontos: pendente.pontos,
             roteiros: pendente.roteiros
@@ -609,10 +639,13 @@ async function runCadastroSync_(db) {
             };
         }
 
-        // Todo registro válido do lote foi aceito, rejeitado (conflito) ou
-        // descartado como inválido: nenhum deve ser reenviado.
-        db.marcarCadastroEnviado(pendente);
-        total.enviados += pendente.pontos.length + pendente.roteiros.length;
+        const invalidos = new Set(result.invalid?.pontos || []);
+        const retidos = pendente.pontos.filter(p => invalidos.has(p.id_rota) && (migrado || result.cadastroMigrado || p.pj_id));
+        retidos.forEach(p => pontosRetidos.add(p.id_rota));
+        erroPonto ||= result.invalid?.pontosMotivos?.find(p => pontosRetidos.has(p.id_rota))?.motivo;
+        const confirmados = pendente.pontos.filter(p => !pontosRetidos.has(p.id_rota));
+        db.marcarCadastroEnviado({ pontos: confirmados, roteiros: pendente.roteiros });
+        total.enviados += confirmados.length + pendente.roteiros.length;
         total.invalidos += (result.invalid?.pontos?.length || 0) + (result.invalid?.roteiros?.length || 0);
 
         const conflitos = db.aplicarCadastroRemoto(result.conflitos, { forcar: true });
@@ -623,8 +656,16 @@ async function runCadastroSync_(db) {
         total.avisos.push(...recebidos.avisos, ...conflitos.avisos);
 
         db.setCadastroRev(result.hasMore ? result.cursor : result.rev);
-        if (!result.hasMore && db.getCadastroPendenteCount() === 0) {
-            return { ok: true, ...total, pendentes: 0 };
+        const pendentes = db.getCadastroPendenteCount();
+        if (!result.hasMore) {
+            if (!pendentes) return { ok: true, ...total, pendentes: 0 };
+            if (!pendente.pontos.length && !pendente.roteiros.length) {
+                const temNovaPj = db.listarOperacoesCadastroPendentes().some(op => op.tipo === 'pj' && !opsPjConsideradas.has(op.opId));
+                if (temNovaPj) continue;
+                const error = pontosRetidos.size ? (erroPonto || 'Há pontos com dados inválidos.')
+                    : 'Há paradas aguardando a confirmação da PJ no Drive.';
+                return { ok: false, error, ...total, pendentes };
+            }
         }
     }
     return {

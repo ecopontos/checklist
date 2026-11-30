@@ -9,6 +9,26 @@ const ponto = (id, over = {}) => ({ id_rota: id, cliente: `Cliente ${id}`, logra
   editado_em: T(0), origem: 'dev-a', ...over });
 const roteiro = (chave, over = {}) => ({ chave, nome: chave, tipo_residuo: 'Vidro', apelidos: [], editado_em: T(0), origem: 'dev-a', ...over });
 
+test('modo migrado exige PJ e gravações de clientes antigos preservam vínculo e endereço próprio', () => {
+  const h = harness({ migrado: true });
+  const op = { opId: 'op', tipo: 'pj', id: 'empresa', revBase: 0, dados: { id: 'empresa', nome: 'Empresa', ativo: 1 } };
+  assert.equal(JSON.parse(h.context.clientesSync_({ token: h.token, operacoes: [op] }).value).ok, true);
+  const invalido = h.sync({ pontos: [ponto('sem-pj'), ponto('orfao', { pj_id: 'inexistente' })] });
+  assert.deepEqual(invalido.accepted.pontos, []);
+  assert.match(invalido.invalid.pontosMotivos[0].motivo, /PJ/);
+  assert.deepEqual(h.sync({ pontos: [ponto('p1', { pj_id: 'empresa', endereco_proprio: 1, logradouro: 'Rua operacional' })] }).accepted.pontos, ['p1']);
+
+  h.sync({ pontos: [ponto('p1', { editado_em: T(1), ordem: 5, logradouro: 'Rua desatualizada' })] });
+  const [atual] = h.sync({ since: 0 }).pontos;
+  assert.equal(atual.pj_id, 'empresa');
+  assert.equal(atual.endereco_proprio, 1);
+  assert.equal(atual.logradouro, 'Rua operacional');
+  assert.equal(atual.ordem, 5);
+  const retirada = { ...op, opId: 'retirar', revBase: 1, dados: { ...op.dados, ativo: 0 } };
+  const resposta = JSON.parse(h.context.clientesSync_({ token: h.token, operacoes: [retirada] }).value);
+  assert.match(resposta.invalidas[0].motivo, /ponto ativo/i);
+});
+
 test('exige o token das alteracoes', () => {
   const h = harness();
   assert.equal(JSON.parse(h.context.cadastroSync_({ token: 'errado', pontos: [] }).value).ok, false);
@@ -138,6 +158,25 @@ test('paginacao nao parte um grupo de mesma revisao', () => {
   assert.equal(p3.hasMore, false);
   assert.equal(p3.records.length, 3);
   assert.equal(h.context.paginateCadastroByRev_(recs.slice(), 100).hasMore, false);
+});
+
+test('carga importa todos os pontos quando uma revisão ultrapassa 1500 linhas', () => {
+  const h = harness({ migrado: true });
+  const sh = new Sheet();
+  sh.rows = [Array.from(h.context.CADASTRO_PONTOS_HEADERS)];
+  for (let i = 1; i <= 1502; i++) {
+    const p = h.context.normalizeCadastroPonto_(ponto(String(i)), Date.now());
+    sh.rows.push(Array.from(h.context.cadastroPontoToRow_(p, i === 1502 ? 8 : 7, T(0))));
+  }
+  h.sheets.set('CadastroPontos', sh);
+  const primeira = h.sync({ since: 0 });
+  assert.equal(primeira.ok, true, primeira.error);
+  assert.equal(primeira.pontos.length, 1501);
+  assert.equal(primeira.hasMore, true);
+  assert.equal(primeira.cursor, 7);
+  const segunda = h.sync({ since: primeira.cursor });
+  assert.deepEqual(segunda.pontos.map(p => p.id_rota), ['1502']);
+  assert.equal(segunda.hasMore, false);
 });
 
 test('consultas de coleta por roteiro entendem o nome antigo e o novo', () => {

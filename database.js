@@ -693,7 +693,8 @@ class AppDatabase {
             throw new Error(`ID Rota inválido: "${String(cliente.idRota ?? '').slice(0, 40)}". Use só letras, números, ponto, hífen ou sublinhado (até 64).`);
         }
         cliente = { ...cliente, idRota: String(cliente.idRota).trim() };
-        const anterior = this.getClienteByIdRota(cliente.idRota);
+        const anterior = this.getClienteByIdRota(cliente.idRota, { resolverCadastro: false });
+        const manterEndereco = anterior?.endereco_proprio && cliente.endereco_proprio === undefined;
         this.db.run(`
             INSERT INTO clientes (id_rota, id_cliente, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiro_id, ordem, ativo, pj_id, endereco_proprio)
             VALUES (?, ?, ?, COALESCE(NULLIF(?, ''), (SELECT logradouro FROM logradouro_legado WHERE id_rota = ?)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -708,21 +709,22 @@ class AppDatabase {
                 telefone2 = excluded.telefone2,
                 roteiro_id = excluded.roteiro_id,
                 ordem = excluded.ordem,
-                ativo = excluded.ativo, pj_id = COALESCE(NULLIF(excluded.pj_id, ''), pj_id), endereco_proprio = excluded.endereco_proprio
+                ativo = excluded.ativo, pj_id = excluded.pj_id, endereco_proprio = excluded.endereco_proprio
         `, [
             cliente.idRota,
             cliente.idCliente || '',
             cliente.Cliente,
-            cliente.logradouro,
+            manterEndereco ? anterior.logradouro : cliente.logradouro,
             cliente.idRota,
-            this._normalizeNumero(cliente.Número),
-            cliente.Complemento || '',
-            cliente.CEP,
+            manterEndereco ? anterior.numero : this._normalizeNumero(cliente.Número),
+            manterEndereco ? anterior.complemento : cliente.Complemento || '',
+            manterEndereco ? anterior.cep : cliente.CEP,
             this._normalizeNumero(cliente.Telefone1),
             this._normalizeNumero(cliente.Telefone2),
             cliente.roteiro_id,
             this._normalizeOrdem(cliente.Ordem),
-            cliente.ativo ? 1 : 0, cliente.pj_id || '', cliente.endereco_proprio ? 1 : 0
+            cliente.ativo ? 1 : 0, cliente.pj_id ?? anterior?.pj_id ?? '',
+            (cliente.endereco_proprio ?? anterior?.endereco_proprio) ? 1 : 0
         ]);
         if (origemApp) {
             if (!anterior || Number(anterior.roteiro_id) !== Number(cliente.roteiro_id)) {
@@ -738,30 +740,36 @@ class AppDatabase {
     }
 
     getClientesByRoteiro(roteiroId) {
-        const res = this.db.exec(
+        const pontos = this._queryRows(
             "SELECT * FROM clientes WHERE roteiro_id = ? ORDER BY CAST(REPLACE(TRIM(ordem), ',', '.') AS REAL), id_rota COLLATE NOCASE",
             [roteiroId]
         );
-        if (!res.length) return [];
-        const cols = res[0].columns;
-        return res[0].values.map(v => {
-            const obj = {};
-            cols.forEach((c, i) => obj[c] = v[i]);
-            return obj;
-        });
+        if (!pontos.some(p => p.pj_id)) return pontos;
+        const pjs = new Map(this.listarEntidadesCadastro('pj', { incluirRetirados: true }).map(pj => [pj.id, pj]));
+        return pontos.map(ponto => this._resolverPontoCadastro(ponto, pjs.get(ponto.pj_id)));
     }
 
-    getClienteByIdRota(idRota) {
-        const res = this.db.exec(
+    getClienteByIdRota(idRota, { resolverCadastro = true } = {}) {
+        const ponto = this._queryRows(
             "SELECT c.*, r.nome AS roteiro_nome FROM clientes c JOIN roteiros r ON c.roteiro_id = r.id WHERE c.id_rota = ?",
             [idRota]
-        );
-        if (!res.length) return null;
-        const obj = {};
-        res[0].columns.forEach((column, index) => {
-            obj[column] = res[0].values[0][index];
-        });
-        return obj;
+        )[0];
+        if (!ponto) return null;
+        if (!resolverCadastro || !ponto.pj_id) return ponto;
+        const pj = this._queryRows('SELECT nome, endereco, logradouro, numero, complemento, cep FROM cadastro_pj WHERE id = ?', [ponto.pj_id])[0];
+        return this._resolverPontoCadastro(ponto, pj);
+    }
+
+    _resolverPontoCadastro(ponto, pj) {
+        if (!pj) return ponto;
+        ponto.cliente = pj.nome;
+        if (!ponto.endereco_proprio) {
+            ponto.logradouro = pj.logradouro || pj.endereco || '';
+            ponto.numero = pj.numero || '';
+            ponto.complemento = pj.complemento || '';
+            ponto.cep = pj.cep || '';
+        }
+        return ponto;
     }
 
     getContatosWhatsapp(roteiroId) {
@@ -947,25 +955,32 @@ class AppDatabase {
     }
 
     // Registros que mudaram neste aparelho e ainda não foram confirmados pelo GAS.
-    getCadastroPendente({ maxPontos = 200, maxRoteiros = 100 } = {}) {
+    getCadastroPendente({ maxPontos = 200, maxRoteiros = 100, somentePjsConfirmadas = false, ignorarPontos = [] } = {}) {
         const origem = this.getDeviceId();
+        const idsIgnorados = JSON.stringify([...ignorarPontos]);
         const editados = this._queryRows(`
             SELECT c.id_rota, c.cliente, c.logradouro, c.numero, c.complemento, c.cep, c.telefone1,
-                   c.telefone2, c.ordem, c.ativo, c.editado_em, COALESCE(r.chave, r.nome) AS roteiro
+                   c.telefone2, c.ordem, c.ativo, c.editado_em, c.pj_id, c.endereco_proprio, COALESCE(r.chave, r.nome) AS roteiro
             FROM clientes c JOIN roteiros r ON r.id = c.roteiro_id
             WHERE c.editado_em IS NOT NULL AND (c.enviado_em IS NULL OR c.enviado_em < c.editado_em)
-            ORDER BY c.editado_em, c.id_rota LIMIT ?`, [maxPontos]);
+            AND c.id_rota NOT IN (SELECT value FROM json_each(?))
+            AND (? = 0 OR c.ativo = 0 OR COALESCE(c.pj_id, '') = '' OR NOT EXISTS (
+                SELECT 1 FROM cadastro_outbox o WHERE o.tipo = 'pj' AND o.entidade_id = c.pj_id AND o.enviado_em IS NULL
+            ))
+            ORDER BY c.editado_em, c.id_rota LIMIT ?`, [idsIgnorados, Number(somentePjsConfirmadas), maxPontos]);
         const pontos = editados.map(row => ({
             id_rota: String(row.id_rota), cliente: row.cliente || '', logradouro: row.logradouro || '',
             numero: row.numero || '', complemento: row.complemento || '', cep: row.cep || '',
             telefone1: row.telefone1 || '', telefone2: row.telefone2 || '', roteiro: row.roteiro,
             ordem: this._normalizeOrdem(row.ordem), ativo: row.ativo ? 1 : 0, excluido: 0,
-            editado_em: row.editado_em, origem, inclusao: this.getInclusaoAtual(row.id_rota)
+            editado_em: row.editado_em, origem, inclusao: this.getInclusaoAtual(row.id_rota),
+            ...(row.pj_id ? { pj_id: row.pj_id, endereco_proprio: row.endereco_proprio ? 1 : 0 } : {})
         }));
         this._queryRows(`
             SELECT id_rota, excluido_em FROM cliente_excluido
-            WHERE enviado_em IS NULL OR enviado_em < excluido_em
-            ORDER BY excluido_em LIMIT ?`, [Math.max(0, maxPontos - pontos.length)]
+            WHERE (enviado_em IS NULL OR enviado_em < excluido_em)
+            AND id_rota NOT IN (SELECT value FROM json_each(?))
+            ORDER BY excluido_em LIMIT ?`, [idsIgnorados, Math.max(0, maxPontos - pontos.length)]
         ).forEach(row => pontos.push({
             id_rota: String(row.id_rota), cliente: '', roteiro: '', excluido: 1,
             editado_em: row.excluido_em, origem
@@ -1060,10 +1075,12 @@ class AppDatabase {
     _aplicarPontoRemoto(remoto, forcar, resumo) {
         const idRota = String(remoto.id_rota ?? '').trim();
         if (!idRotaValido(idRota)) { resumo.ignorados++; return; }
-        const local = this._queryRows('SELECT editado_em, roteiro_id FROM clientes WHERE id_rota = ?', [idRota])[0];
-        const lapide = this._queryRows('SELECT excluido_em FROM cliente_excluido WHERE id_rota = ?', [idRota])[0];
+        const local = this._queryRows('SELECT editado_em, enviado_em, roteiro_id, pj_id, endereco_proprio, logradouro, numero, complemento, cep FROM clientes WHERE id_rota = ?', [idRota])[0];
+        const lapide = this._queryRows('SELECT excluido_em, enviado_em FROM cliente_excluido WHERE id_rota = ?', [idRota])[0];
         const tempoLocal = [local?.editado_em, lapide?.excluido_em].filter(Boolean).sort().pop();
-        if (!forcar && tempoLocal && tempoLocal > remoto.editado_em) { resumo.ignorados++; return; }
+        const pendente = (local?.editado_em && (!local.enviado_em || local.enviado_em < local.editado_em)) ||
+            (lapide && (!lapide.enviado_em || lapide.enviado_em < lapide.excluido_em));
+        if (pendente || (!forcar && tempoLocal && tempoLocal > remoto.editado_em)) { resumo.ignorados++; return; }
 
         if (remoto.excluido) {
             const coletas = Number(this.db.exec('SELECT COUNT(*) FROM coletas WHERE id_rota = ?', [idRota])[0].values[0][0]);
@@ -1085,18 +1102,21 @@ class AppDatabase {
             this.db.run('INSERT INTO roteiros (nome, tipo_residuo, chave) VALUES (?, ?, ?)', [remoto.roteiro, '', remoto.roteiro]);
             roteiroId = Number(this.db.exec('SELECT id FROM roteiros WHERE nome = ?', [remoto.roteiro])[0].values[0][0]);
         }
+        const endereco = remoto.endereco_proprio === undefined && local?.endereco_proprio ? local : remoto;
         this.db.run(`
             INSERT INTO clientes (id_rota, cliente, logradouro, numero, complemento, cep, telefone1, telefone2,
-                                  roteiro_id, ordem, ativo, editado_em, enviado_em)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  roteiro_id, ordem, ativo, editado_em, enviado_em, pj_id, endereco_proprio)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id_rota) DO UPDATE SET
                 cliente = excluded.cliente, logradouro = excluded.logradouro, numero = excluded.numero,
                 complemento = excluded.complemento, cep = excluded.cep, telefone1 = excluded.telefone1,
                 telefone2 = excluded.telefone2, roteiro_id = excluded.roteiro_id, ordem = excluded.ordem,
-                ativo = excluded.ativo, editado_em = excluded.editado_em, enviado_em = excluded.enviado_em
-        `, [idRota, remoto.cliente, remoto.logradouro || '', remoto.numero || '', remoto.complemento || '',
-            remoto.cep || '', remoto.telefone1 || '', remoto.telefone2 || '', roteiroId,
-            this._normalizeOrdem(remoto.ordem), remoto.ativo ? 1 : 0, remoto.editado_em, remoto.editado_em]);
+                ativo = excluded.ativo, editado_em = excluded.editado_em, enviado_em = excluded.enviado_em,
+                pj_id = excluded.pj_id, endereco_proprio = excluded.endereco_proprio
+        `, [idRota, remoto.cliente, endereco.logradouro || '', endereco.numero || '', endereco.complemento || '',
+            endereco.cep || '', remoto.telefone1 || '', remoto.telefone2 || '', roteiroId,
+            this._normalizeOrdem(remoto.ordem), remoto.ativo ? 1 : 0, remoto.editado_em, remoto.editado_em,
+            remoto.pj_id ?? local?.pj_id ?? '', (remoto.endereco_proprio ?? local?.endereco_proprio) ? 1 : 0]);
         this.db.run('DELETE FROM cliente_excluido WHERE id_rota = ?', [idRota]);
         if (remoto.inclusao) this._guardarInclusao(remoto.inclusao);
         resumo.pontos++;
@@ -1181,7 +1201,9 @@ class AppDatabase {
     }
 
     criarPonto({ idRota, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiroId, ordem, ativo = true, pj_id, endereco_proprio = false }) {
-        const nome = this._requireNome(cliente, 'nome do cliente');
+        const pj = pj_id ? this._queryRows('SELECT nome, ativo FROM cadastro_pj WHERE id = ?', [pj_id])[0] : null;
+        if (pj_id && (!pj || (ativo && !pj.ativo))) throw new Error('Selecione uma PJ ativa para a parada.');
+        const nome = this._requireNome(cliente || pj?.nome, 'nome do cliente');
         if (!this.getRoteiros().some(r => r.id === Number(roteiroId))) throw new Error('Selecione um roteiro.');
         const id = String(idRota || '').trim() || this.gerarIdRotaApp();
         if (this.getClienteByIdRota(id)) throw new Error(`Já existe um ponto com o ID Rota "${id}".`);

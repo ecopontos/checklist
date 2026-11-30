@@ -38,7 +38,7 @@ class Sheet {
   setFrozenRows() {}
 }
 
-function harness({ token = 'token-cadastro-teste-1234567890' } = {}) {
+function harness({ token = 'token-cadastro-teste-1234567890', migrado = false } = {}) {
   const sheets = new Map();
   let content = JSON.stringify({schemaVersion:1,rev:0,pjs:[],pfs:[],vinculos:[],recibos:[]});
   const spreadsheet = {
@@ -46,7 +46,7 @@ function harness({ token = 'token-cadastro-teste-1234567890' } = {}) {
     insertSheet: n => { const s = new Sheet(); sheets.set(n, s); return s; }
   };
   const context = vm.createContext({ console, JSON, Date, Number, String, Boolean, Array, Object, Math, isFinite, isNaN,
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => ({ CADASTRO_CLIENTES_FILE_ID: 'clientes', SPREADSHEET_ID: 'ss', ROUTE_CHANGES_TOKEN: token })[k] || '' }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => ({ CADASTRO_CLIENTES_MIGRADO: migrado ? 'true' : '', CADASTRO_CLIENTES_FILE_ID: 'clientes', SPREADSHEET_ID: 'ss', ROUTE_CHANGES_TOKEN: token })[k] || '' }) },
     DriveApp: { getFileById: () => ({getBlob: () => ({getDataAsString: () => content}), setContent: value => {content = value;}}) },
     SpreadsheetApp: { openById: () => spreadsheet },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },

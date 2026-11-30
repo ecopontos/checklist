@@ -341,7 +341,6 @@
             getGasUrl,
             setGasUrl,
             getGasStatus,
-            checkAndImportRoteiros,
             getGasRouteToken,
             setGasRouteToken,
             syncPendingRoteiroChanges,
@@ -490,11 +489,15 @@
             const slowDriveNotice = setTimeout(() => {
                 if (!isCurrentGeneration()) return;
                 dot.className = 'status-dot status-offline';
-                text.textContent = 'O CSV do Drive está demorando; a atualização continua em segundo plano';
+                text.textContent = 'A atualização do cadastro continua em segundo plano';
             }, 10000);
 
             const driveStatusTask = Promise.resolve()
-                .then(() => checkAndImportRoteiros(db))
+                .then(async () => {
+                    const cadastro = await syncCadastro(db, { importarCsv: true });
+                    if (cadastro.migrado) return { ...cadastro, atualizadoCadastro: cadastro.ok };
+                    return cadastro.csv || cadastro;
+                })
                 .catch(error => ({ checked: true, updated: false, ...errorResult(error) }))
                 .then(result => {
                     clearTimeout(slowDriveNotice);
@@ -502,7 +505,7 @@
 
                     if (result.error) {
                         dot.className = 'status-dot status-offline';
-                        text.textContent = `Erro ao ler o CSV do Drive: ${result.error}`;
+                        text.textContent = `Erro ao atualizar o cadastro: ${result.error}`;
                         return;
                     }
 
@@ -521,7 +524,9 @@
                     const avisoConflitos = conflitos.length
                         ? ` · ${conflitos.length} ponto(s) com telefone divergente na fonte, usado o último (idRota: ${conflitos.slice(0, 8).join(', ')}${conflitos.length > 8 ? '…' : ''})`
                         : '';
-                    text.textContent = (result.updated
+                    text.textContent = (result.atualizadoCadastro
+                        ? 'Cadastro compartilhado atualizado'
+                        : result.updated
                         ? `Atualizado agora: ${result.roteiros} roteiros, ${result.clientes} pontos${result.pulados ? ` (${result.pulados} pulado(s) por alteração pendente)` : ''}`
                         : 'Rotas e pontos já estão atualizados') + avisoConflitos;
 

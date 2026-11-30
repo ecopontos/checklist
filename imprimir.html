@@ -175,7 +175,8 @@
                 const syncNovidades = await syncNovidadesRoteiro(db, routeId);
                 document.getElementById('novidades-status').textContent = syncNovidades.ok
                     ? 'Inclusões atualizadas.' : `Novidades: ${syncNovidades.error || 'sincronização pendente'}. Exibindo dados disponíveis neste aparelho.`;
-                const novidades = listarNovidades(db, routeId, db.getClientesByRoteiro(routeId));
+                const pontos = db.getClientesByRoteiro(routeId).filter(ponto => ponto.ativo);
+                const novidades = listarNovidades(db, routeId, pontos);
                 const novosIds = new Set(novidades.map(n => n.id_rota));
                 renderResumoNovidades(document.getElementById('novidades-resumo'), novidades);
 
@@ -190,31 +191,16 @@
                     document.getElementById('tipo-residuo').textContent = tipo || '______________________';
                 }
 
-                // 2. Get Clients (Try by ID and ensure ordering)
-                // We join with coletas to optionally show a real average if available
-                const query = `
-                    SELECT c.* 
-                    FROM clientes c 
-                    WHERE c.roteiro_id = ? AND c.ativo = 1
-                    ORDER BY CAST(REPLACE(TRIM(c.ordem), ',', '.') AS REAL), c.id_rota COLLATE NOCASE
-                `;
-                const clientRes = db.db.exec(query, [routeId]);
-
-                if (!clientRes.length || clientRes[0].values.length === 0) {
+                if (!pontos.length) {
                     console.warn("Nenhum cliente encontrado para este roteiro.");
                     showError("Nenhum cliente ativo encontrado para este roteiro no banco de dados.");
                     return;
                 }
 
-                const cols = clientRes[0].columns;
-                const rows = clientRes[0].values;
                 const tbody = document.getElementById('table-body');
                 tbody.innerHTML = '';
 
-                rows.forEach(v => {
-                    const c = {};
-                    cols.forEach((col, i) => c[col] = v[i]);
-
+                pontos.forEach(c => {
                     // Calculate average for this specific point
                     const avgRes = db.db.exec(`
                         SELECT AVG(quantidade) FROM coletas WHERE id_rota = ? AND quantidade > 0

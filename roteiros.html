@@ -650,9 +650,10 @@
             const status = document.getElementById('cadastroStatus');
             status.textContent = '☁ Sincronizando cadastro…';
             const result = await syncCadastro(db);
+            if (result.recebidos || result.excluidos) renderRoteiros();
+            if (result.recebidos || result.excluidos || result.clientesSincronizados) renderClients();
             if (result.ok) {
                 status.textContent = '☁ Cadastro sincronizado';
-                if (result.recebidos || result.excluidos) { renderRoteiros(); renderClients(); }
             } else if (result.skipped) {
                 status.textContent = 'Cadastro salvo só neste aparelho (configure a URL e o token na tela Admin para compartilhar).';
             } else {
@@ -681,7 +682,9 @@
             const searchVal = document.getElementById('searchClient').value.toLowerCase();
             document.getElementById('btnOrganizeRoute').disabled = !filterVal;
             
-            let query = "SELECT c.*, r.nome as roteiro_nome FROM clientes c JOIN roteiros r ON c.roteiro_id = r.id WHERE 1=1";
+            let query = `SELECT c.id_rota, c.ordem, c.ativo, COALESCE(p.nome, c.cliente) AS cliente, r.nome AS roteiro_nome
+                FROM clientes c JOIN roteiros r ON c.roteiro_id = r.id
+                LEFT JOIN cadastro_pj p ON p.id = c.pj_id WHERE 1=1`;
             const params = [];
 
             if (filterVal) {
@@ -689,7 +692,7 @@
                 params.push(filterVal);
             }
             if (searchVal) {
-                query += " AND (c.cliente LIKE ? OR c.id_rota LIKE ?)";
+                query += " AND (COALESCE(p.nome, c.cliente) LIKE ? OR c.id_rota LIKE ?)";
                 params.push(`%${searchVal}%`, `%${searchVal}%`);
             }
             
@@ -1067,7 +1070,7 @@
             e.preventDefault();
             const idRotaInput = document.getElementById('f_idRota');
             const isExisting = idRotaInput.disabled;
-            const existing = isExisting ? db.getClienteByIdRota(idRotaInput.value) : null;
+            const existing = isExisting ? db.getClienteByIdRota(idRotaInput.value, { resolverCadastro: false }) : null;
             const idCliente = document.getElementById('f_idCliente').value;
             const roteiroId = Number(document.getElementById('f_roteiro').value);
             const form = {

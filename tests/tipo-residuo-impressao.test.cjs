@@ -35,6 +35,12 @@ test('imprimir.html: tipo vem do roteiro e dados nao entram como HTML', () => {
   assert.match(html, /break-inside: avoid/);
 });
 
+test('imprimir.html consulta as paradas com dados atuais da PJ e filtra as inativas', () => {
+  const html = fs.readFileSync('imprimir.html', 'utf8');
+  assert.match(html, /const pontos = db\.getClientesByRoteiro\(routeId\)\.filter\(ponto => ponto\.ativo\)/);
+  assert.match(html, /pontos\.forEach\(c =>/);
+});
+
 test('checklist em PDF pre-seleciona o tipo do roteiro ao abrir o modal', () => {
   const js = fs.readFileSync('coleta-operation.js', 'utf8');
   assert.match(js, /function aplicarTipoResiduoDoRoteiro/);
