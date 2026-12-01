@@ -24,3 +24,12 @@ test('o link de Roteiros fica logo depois de Inicio nas paginas que ganharam o a
     assert.match(html(pagina), /<a href="index\.html">🏠 Início<\/a>\s*\n\s*<a href="roteiros\.html">📍 Roteiros<\/a>/, pagina);
   }
 });
+
+test('o menu compartilhado inclui Clientes e a tela permite voltar aos roteiros', () => {
+  assert.match(html('nav-menu.js'), /clientes\.html/);
+  assert.match(html('clientes.html'), /<a href="roteiros\.html">📍 Roteiros<\/a>/);
+});
+
+test('Clientes carrega os padrões e a configuração local antes do módulo', () => {
+  assert.match(html('clientes.html'), /<script src="config\.js"><\/script>[\s\S]*?<script src="config\.local\.js"><\/script>[\s\S]*?<script type="module" src="clientes\.js"><\/script>/);
+});

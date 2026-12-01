@@ -9,6 +9,7 @@ async function device(gas){
     localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     initSqlJs:()=>require('../vendor/sql-wasm.js')({locateFile:f=>path.resolve('vendor',f)}),
     fetch:async(url,options)=>{if(h.offline) throw Error('offline');
+      if (!options.body) return {ok:true,json:async()=>JSON.parse(gas.context.doGet({parameter:{action:'status'}}).value)};
       const body=JSON.parse(options.body); const result=h.override && body.action==='novidadesRoteiro' ? h.override :
         JSON.parse(gas.context.doPost({postData:{contents:options.body}}).value);
       return {ok:true,json:async()=>result};}

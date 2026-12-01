@@ -1,18 +1,20 @@
 import db, { newUuid } from './database.js';
-import { getIntercorrenciasAtuais, checkAndImportRoteiros } from './google-sync.js';
-import { buildWhatsappMessage, buildWhatsappQueue, summarizeWhatsappItems } from './whatsapp-campaign.js';
+import { getIntercorrenciasAtuais, checkAndImportRoteiros, syncCadastro } from './google-sync.js';
+import { buildWhatsappDestinations, buildWhatsappMessage, buildWhatsappQueue, summarizeWhatsappItems } from './whatsapp-campaign.js';
 
 let activeCampaign = null;
 let contactDirectory = [];
 let occurrences = null;
 let queue = [];
+let deferredItems = [];
 let refreshPromise = null;
 let busy = false;
 let ready = false;
 let selectedPhoneSlot = null;
 let displayedItemId = null;
 const selectedOccurrences = new Set();
-const statusLabels = { pending: 'Pendente', opened: 'Aguardando confirmação', confirmed: 'Confirmado', deferred: 'Adiado', blocked: 'Bloqueado', dismissed: 'Resolvido' };
+const selectedRecipients = new Map();
+const statusLabels = { pending: 'Pendente', opened: 'Aguardando confirmação', confirmed: 'Confirmado', deferred: 'Adiado', blocked: 'Bloqueado', dismissed: 'Resolvido', linked: 'Vinculado a envio anterior' };
 const element = id => document.getElementById(id);
 const PERIOD_STORAGE_KEY = 'app3_whatsapp_periodo_dias';
 function currentPeriodDays() {
@@ -40,12 +42,27 @@ function currentItem() {
 }
 
 function reconcileQueue() {
+    deferredItems = db.getDeferredWhatsappItems();
     queue = buildWhatsappQueue({ occurrences: occurrences || [], contacts: contactDirectory,
         confirmedOccurrenceIds: db.getConfirmedWhatsappOccurrenceIds(),
         dismissedOccurrenceIds: db.getDismissedWhatsappOccurrenceIds(),
         activeItems: activeCampaign?.items || [] });
-    const selectable = new Set(queue.filter(item => !item.itemId && !item.blockedReason && !item.dismissed).map(item => item.occurrenceId));
-    for (const id of selectedOccurrences) if (!selectable.has(id)) selectedOccurrences.delete(id);
+    const selectable = new Map(queue.filter(item => !item.itemId && !item.blockedReason && !item.dismissed)
+        .map(item => [item.occurrenceId, item]));
+    for (const id of selectedOccurrences) {
+        if (!selectable.has(id) || selectable.get(id).candidates) selectedOccurrences.delete(id);
+    }
+    for (const [id, recipients] of selectedRecipients) {
+        const item = selectable.get(id);
+        if (!item?.candidates) {
+            selectedRecipients.delete(id);
+            continue;
+        }
+        for (const key of recipients) {
+            if (!item.candidates.some(candidate => candidate.candidateId === key && candidate.digits)) recipients.delete(key);
+        }
+        if (!recipients.size) selectedRecipients.delete(id);
+    }
     const route = element('queueRouteFilter').value;
     const routes = [...new Set(queue.map(item => item.roteiro).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
     element('queueRouteFilter').innerHTML = '<option value="">Todos os roteiros</option>' + routes.map(name =>
@@ -67,27 +84,62 @@ function renderQueue() {
         (!route || item.roteiro === route) &&
         `${item.cliente} ${item.intercorrencia} ${item.roteiro}`.toLocaleLowerCase('pt-BR').includes(search));
     element('queueList').innerHTML = filtered.map(item => {
-        const status = item.dismissed ? 'dismissed' : (item.blockedReason ? 'blocked' : item.status);
+        const status = item.dismissed ? 'dismissed' : (item.blockedReason ? 'blocked' : item.duplicateOf ? 'linked' : item.status);
         const disabled = busy || !!activeCampaign || !!item.blockedReason || !!item.itemId || !!item.dismissed;
         const rowAction = item.dismissed
             ? `<button class="btn btn-outline" data-action="desfazer-resolucao" data-occurrence-id="${escapeHtml(item.occurrenceId)}" ${busy ? 'disabled' : ''}>Desfazer</button>`
             : (!item.itemId && !item.blockedReason
                 ? `<button class="btn btn-outline" data-action="resolver-ocorrencia" data-occurrence-id="${escapeHtml(item.occurrenceId)}" ${busy || !!activeCampaign ? 'disabled' : ''}>Resolver</button>`
                 : '');
-        return `<article class="queue-row status-${escapeHtml(status)}"><label>
-            <input type="checkbox" data-change-action="alternar-ocorrencia" data-occurrence-id="${escapeHtml(item.occurrenceId)}"
-                ${selectedOccurrences.has(item.occurrenceId) ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
-            <span><strong>${escapeHtml(item.cliente)}</strong><br>
-                <span class="queue-meta">${escapeHtml(item.roteiro)} · ${escapeHtml(civilDate(item.data))}</span></span>
-            </label><p>${escapeHtml(item.intercorrencia)}</p>
+        const occurrenceId = escapeHtml(item.occurrenceId);
+        const legacyCheckbox = item.candidates ? '' : `<input type="checkbox"
+            aria-label="Selecionar ${escapeHtml(item.cliente)}" data-change-action="alternar-ocorrencia" data-occurrence-id="${occurrenceId}"
+            ${selectedOccurrences.has(item.occurrenceId) ? 'checked' : ''} ${disabled ? 'disabled' : ''}>`;
+        const recipients = item.candidates?.map(candidate => {
+            const key = escapeHtml(candidate.candidateId);
+            const label = escapeHtml(recipientLabel(candidate));
+            if (!candidate.digits) return `<div class="queue-meta">${label} · Sem telefone válido</div>`;
+            return `<label><input type="checkbox" data-change-action="alternar-destinatario"
+                data-occurrence-id="${occurrenceId}" data-candidate-id="${key}"
+                ${selectedRecipients.get(item.occurrenceId)?.has(candidate.candidateId) ? 'checked' : ''}
+                ${disabled ? 'disabled' : ''}>
+                <span>${label} · ${escapeHtml(candidate.exibicao || candidate.digits)}</span></label>`;
+        }).join('') || '';
+        return `<article class="queue-row status-${escapeHtml(status)}">
+            <div>${legacyCheckbox}<strong>${escapeHtml(item.cliente)}</strong><br>
+                <span class="queue-meta">${escapeHtml(item.roteiro)} · ${escapeHtml(civilDate(item.data))}</span>
+            </div><p>${escapeHtml(item.intercorrencia)}</p>${recipients}
             <p class="queue-meta">${escapeHtml(statusLabels[status] || status)}${item.blockedReason ? `: ${escapeHtml(item.blockedReason)}` : ''}</p>
             ${rowAction}</article>`;
     }).join('') || `<p class="hint">${occurrences === null ? 'Aguardando consulta à fonte. A campanha local continua disponível.' :
         queue.length ? 'Nenhum item corresponde aos filtros.' : 'Nenhuma pendência na fonte consultada.'}</p>`;
+    const selectionCount = selectedOccurrences.size + selectedRecipients.size;
     element('queueSelection').textContent = activeCampaign ? 'Retome a campanha abaixo antes de iniciar outra.' :
-        `${selectedOccurrences.size} ocorrência(s) selecionada(s) · ${counts.blocked} bloqueada(s)`;
-    element('startCampaignButton').disabled = !ready || busy || !!refreshPromise || !!activeCampaign || !selectedOccurrences.size;
+        `${selectionCount} ocorrência(s) selecionada(s) · ${counts.blocked} bloqueada(s)`;
+    element('startCampaignButton').disabled = !ready || busy || !!refreshPromise || !!activeCampaign || !selectionCount;
     element('campaignComposer').hidden = !!activeCampaign;
+    element('deferredWhatsappPanel').hidden = !!activeCampaign || !deferredItems.length;
+    element('deferredWhatsappList').innerHTML = deferredItems.map(item => {
+        const phone = item.phones[0];
+        return `<article class="queue-row"><strong>${escapeHtml(item.cliente)}</strong>
+            <p class="queue-meta">${escapeHtml(item.roteiro)} · ${escapeHtml(civilDate(item.coletaData))}</p>
+            <p>${escapeHtml(recipientNames(phone))} · ${escapeHtml(phone.exibicao || phone.digits)}</p>
+            <pre>${escapeHtml(item.message)}</pre>
+            <button class="btn btn-outline" data-action="retomar-envio-adiado" data-item-id="${escapeHtml(item.itemId)}"
+                ${busy ? 'disabled' : ''}>Retomar envio</button></article>`;
+    }).join('');
+}
+
+function recipientLabel(recipient) {
+    return [recipient.nome, recipient.papel].filter(Boolean).join(' · ');
+}
+
+function recipientNames(phone) {
+    return (phone?.recipients || []).map(recipientLabel).join(', ');
+}
+
+function linkedCount(summary) {
+    return summary.linked ? ` · ${summary.linked} vinculado(s) a envio anterior` : '';
 }
 
 function renderActiveCampaign() {
@@ -95,14 +147,14 @@ function renderActiveCampaign() {
     if (!activeCampaign) return;
     const item = currentItem();
     const summary = summarizeWhatsappItems(activeCampaign.items);
-    element('campaignProgress').textContent = `${summary.confirmed} confirmado(s), ${summary.deferred} adiado(s) de ${summary.total} ocorrência(s). Retomada salva neste dispositivo.`;
+    element('campaignProgress').textContent = `${summary.confirmed} confirmado(s), ${summary.deferred} adiado(s) de ${summary.total} envio(s)${linkedCount(summary)}. Retomada salva neste dispositivo.`;
     element('campaignCurrent').hidden = !item;
     element('completeCampaignButton').hidden = !!item;
     element('completeCampaignButton').disabled = busy;
     if (!item) return;
     if (displayedItemId !== item.itemId) {
         displayedItemId = item.itemId;
-        selectedPhoneSlot = item.phoneSlot || null;
+        selectedPhoneSlot = item.phoneSlot || (item.phones[0]?.recipients ? item.phones[0].slot : null);
     }
     element('campaignClient').textContent = item.cliente;
     element('campaignOccurrence').textContent = `${item.roteiro} · ${civilDate(item.coletaData)} · ${item.intercorrencia}`;
@@ -112,7 +164,7 @@ function renderActiveCampaign() {
     element('campaignPhones').innerHTML = item.phones.map(phone =>
         `<button class="btn btn-outline" data-action="selecionar-telefone" data-slot="${escapeHtml(phone.slot)}"
             aria-pressed="${phone.slot === selectedPhoneSlot}" ${busy || item.status === 'opened' ? 'disabled' : ''}>
-            Telefone ${escapeHtml(phone.slot)}: ${escapeHtml(phone.exibicao || phone.digits)}</button>`).join('');
+            ${escapeHtml(recipientNames(phone) || `Telefone ${phone.slot}`)}: ${escapeHtml(phone.exibicao || phone.digits)}</button>`).join('');
     element('openWhatsappButton').disabled = busy || item.status !== 'pending' || !selectedPhoneSlot;
     element('confirmWhatsappButton').disabled = busy || item.status !== 'opened';
     element('deferWhatsappButton').disabled = busy;
@@ -122,13 +174,18 @@ function renderHistory() {
     const history = db.getWhatsappCampaignHistory();
     element('campaignHistory').innerHTML = history.map(campaign => {
         const counts = summarizeWhatsappItems(campaign.items);
-        return `<details><summary>${escapeHtml(campaign.createdAt)} · ${counts.total} ocorrência(s) · ${counts.confirmed} confirmado(s)</summary>
+        return `<details><summary>${escapeHtml(campaign.createdAt)} · ${counts.total} envio(s) · ${counts.confirmed} confirmado(s)${linkedCount(counts)}</summary>
             <button class="btn btn-outline" data-action="exportar-campanha" data-campaign-id="${escapeHtml(campaign.campaignId)}">Exportar XLSX</button>
             ${campaign.items.map(item => `<article class="history-item status-${escapeHtml(item.status)}">
                 <strong>${escapeHtml(item.cliente)}</strong>
+                <p class="queue-meta">ID do envio: ${escapeHtml(item.itemId)}</p>
                 <p>${escapeHtml(item.roteiro)} · ${escapeHtml(civilDate(item.coletaData))} · ${escapeHtml(item.intercorrencia)}</p>
-                <p>${escapeHtml(statusLabels[item.status])} · Telefone: ${escapeHtml(item.phone || 'Não aberto')}</p>
-                <p class="queue-meta">Abertura: ${escapeHtml(item.openedAt || '—')} · Confirmação: ${escapeHtml(item.confirmedAt || '—')}</p>
+                <p>${escapeHtml(statusLabels[item.duplicateOf ? 'linked' : item.status])} · Telefone: ${escapeHtml(item.phone || (item.phones[0]?.recipients && item.phones[0]?.digits) || 'Não aberto')}</p>
+                ${item.occurrenceIds?.length > 1 ? `<p>Ocorrências: ${escapeHtml(item.occurrenceIds.join(', '))}</p>` : ''}
+                ${item.phones[0]?.recipients ? `<p>Destinatários: ${escapeHtml(recipientNames(item.phones[0]))}</p>` : ''}
+                <p class="queue-meta">${item.duplicateOf
+                    ? `Envio original: ${escapeHtml(item.duplicateOf)}`
+                    : `Abertura: ${escapeHtml(item.openedAt || '—')} · Confirmação: ${escapeHtml(item.confirmedAt || '—')}`}</p>
                 <pre>${escapeHtml(item.message)}</pre></article>`).join('')}</details>`;
     }).join('') || '<p class="hint">Nenhuma campanha concluída neste dispositivo.</p>';
 }
@@ -164,6 +221,10 @@ export function refreshWhatsappQueue() {
             if (imported.error || imported.warning || !imported.checked) {
                 throw new Error(imported.error || imported.warning || 'CSV do Drive não configurado');
             }
+            if (imported.cadastroMigrado) {
+                const cadastro = await syncCadastro(db);
+                if (!cadastro.ok) throw new Error(cadastro.error || 'Não foi possível sincronizar o cadastro.');
+            }
             const result = await getIntercorrenciasAtuais(dias);
             if (!result?.ok || !Array.isArray(result.data)) throw new Error(result?.error || 'Resposta inválida da fonte');
             contactDirectory = db.getWhatsappContactDirectory();
@@ -189,9 +250,22 @@ export function applyWhatsappFilters() { renderQueue(); }
 export function toggleWhatsappOccurrence(id, checked) {
     if (busy || activeCampaign) return;
     const item = queue.find(entry => entry.occurrenceId === id);
-    if (!item || item.blockedReason || item.itemId) return;
+    if (!item || item.candidates || item.dismissed || item.blockedReason || item.itemId) return;
     if (checked) selectedOccurrences.add(id);
     else selectedOccurrences.delete(id);
+    renderQueue();
+}
+
+export function toggleWhatsappRecipient(id, candidateId, checked) {
+    if (busy || activeCampaign) return;
+    const item = queue.find(entry => entry.occurrenceId === id);
+    if (!item || item.dismissed || item.itemId ||
+        !item.candidates?.some(candidate => candidate.candidateId === candidateId && candidate.digits)) return;
+    const recipients = selectedRecipients.get(id) || new Set();
+    if (checked) recipients.add(candidateId);
+    else recipients.delete(candidateId);
+    if (recipients.size) selectedRecipients.set(id, recipients);
+    else selectedRecipients.delete(id);
     renderQueue();
 }
 
@@ -250,21 +324,47 @@ export async function startWhatsappCampaign() {
             showWhatsappTab('queue');
             return;
         }
-        const selected = queue.filter(item => selectedOccurrences.has(item.occurrenceId) && !item.blockedReason && !item.itemId);
+        const selected = queue.filter(item => !item.blockedReason && !item.itemId && !item.dismissed &&
+            (selectedOccurrences.has(item.occurrenceId) || selectedRecipients.has(item.occurrenceId)));
         const messageTemplate = element('campaignMessage').value.trim();
         if (!selected.length || !messageTemplate) throw new Error('Selecione ocorrências e preencha a mensagem.');
         const campaign = {
             campaignId: newUuid(), messageTemplate, createdAt: new Date().toISOString(),
-            items: selected.map(item => ({ ...item, itemId: newUuid(), coletaData: item.data,
-                phones: item.phones.map(phone => ({ ...phone })),
-                message: buildWhatsappMessage(messageTemplate, item) }))
+            items: selected.flatMap(item => {
+                const message = buildWhatsappMessage(messageTemplate, item);
+                return item.candidates ? buildWhatsappDestinations(item, selectedRecipients.get(item.occurrenceId), message)
+                    : [{ ...item, message }];
+            }).map(item => ({ ...item, itemId: newUuid(), coletaData: item.data }))
         };
         setBusy(true);
         activeCampaign = await db.createWhatsappCampaign(campaign);
         selectedOccurrences.clear();
+        selectedRecipients.clear();
         reconcileQueue();
     } catch (error) {
         setError('campaignError', `Não foi possível iniciar a campanha: ${error.message}`);
+    } finally {
+        setBusy(false);
+    }
+}
+
+export async function resumeDeferredWhatsapp(itemId) {
+    if (!ready || busy || activeCampaign) return;
+    const item = db.getDeferredWhatsappItems().find(entry => entry.itemId === itemId);
+    if (!item) {
+        reconcileQueue();
+        return;
+    }
+    setError('campaignError');
+    setBusy(true);
+    try {
+        activeCampaign = await db.createWhatsappCampaign({
+            campaignId: newUuid(), createdAt: new Date().toISOString(), messageTemplate: item.message,
+            items: [{ ...item, itemId: newUuid() }]
+        });
+        reconcileQueue();
+    } catch (error) {
+        setError('campaignError', `Não foi possível retomar o envio: ${error.message}`);
     } finally {
         setBusy(false);
     }
@@ -348,10 +448,12 @@ export function exportWhatsappCampaign(campaignId) {
         const campaign = db.getWhatsappCampaignHistory().find(entry => entry.campaignId === campaignId);
         if (!campaign) throw new Error('Campanha não encontrada');
         const rows = campaign.items.map(item => ({
-            Campanha: campaign.campaignId, 'Criada em': campaign.createdAt, 'Concluída em': campaign.completedAt,
-            Ocorrência: item.occurrenceId, Cliente: item.cliente, Roteiro: item.roteiro,
-            Data: item.coletaData, Intercorrência: item.intercorrencia, Status: statusLabels[item.status],
-            Telefone: item.phone || '', Abertura: item.openedAt || '', Confirmação: item.confirmedAt || '', Mensagem: item.message
+            Campanha: campaign.campaignId, 'ID do envio': item.itemId, 'Criada em': campaign.createdAt, 'Concluída em': campaign.completedAt,
+            Ocorrência: (item.occurrenceIds || [item.occurrenceId]).join(', '), Cliente: item.cliente, Roteiro: item.roteiro,
+            Data: item.coletaData, Intercorrência: item.intercorrencia, Status: statusLabels[item.duplicateOf ? 'linked' : item.status],
+            'Envio original': item.duplicateOf || '',
+            Destinatários: recipientNames(item.phones[0]),
+            Telefone: item.phone || (item.phones[0]?.recipients && item.phones[0]?.digits) || '', Abertura: item.openedAt || '', Confirmação: item.confirmedAt || '', Mensagem: item.message
         }));
         const workbook = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), 'Campanha');
@@ -365,7 +467,7 @@ export function exportWhatsappCampaign(campaignId) {
 Object.assign(window, { initWhatsappSender, refreshWhatsappQueue, startWhatsappCampaign,
     openCurrentWhatsapp, confirmCurrentWhatsapp, deferCurrentWhatsapp, completeWhatsappCampaign,
     showWhatsappTab, exportWhatsappCampaign, applyWhatsappFilters, toggleWhatsappOccurrence,
-    selectWhatsappPhone, resolveWhatsappOccurrence, restoreWhatsappOccurrence });
+    selectWhatsappPhone, toggleWhatsappRecipient, resumeDeferredWhatsapp, resolveWhatsappOccurrence, restoreWhatsappOccurrence });
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initWhatsappSender, { once: true });
 else initWhatsappSender();

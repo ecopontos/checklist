@@ -134,6 +134,10 @@ function doGet(e) {
             apiVersion: GAS_API_VERSION,
             novidadesRoteiros: true,
             routeChangesConfigured: Boolean(getConfig_().routeChangesToken),
+            clientesSync: true,
+            pontosVinculados: true,
+            clientesConfigurado: Boolean(PropertiesService.getScriptProperties().getProperty('CADASTRO_CLIENTES_FILE_ID')),
+            cadastroMigrado: cadastroMigrado_(),
             cadastro: true
         });
     }
@@ -171,6 +175,7 @@ function doGet(e) {
     }
 
     if (params.action === 'roteirosCsv') {
+        if (cadastroMigrado_()) return jsonResponse_({ok:false,cadastroMigrado:true,error:'A carga pelo CSV foi desativada neste ambiente.'});
         return getRoteirosCsv_();
     }
 
@@ -980,6 +985,7 @@ function doPost(e) {
             return saveClientChanges_(body.changes || [], body.token || '');
         }
 
+        if (body.action === 'clientesSync') return clientesSync_(body);
         if (body.action === 'cadastroSync') {
             return cadastroSync_(body);
         }
@@ -2235,10 +2241,11 @@ function novidadesWrite_(ss, items) {
 }
 
 function novidadesSnapshot_(ss) {
-    var csv=readRoteirosCsv_();
+    var migrado=cadastroMigrado_();
+    var csv=migrado ? {ok:true,modifiedTime:new Date().toISOString()} : readRoteirosCsv_();
     if (!csv.ok) throw Error(csv.error);
     if (!isFinite(Date.parse(csv.modifiedTime))) throw Error('Data do CSV inválida');
-    var rows=Utilities.parseCsv(csv.content,';'), headers=rows.shift() || [];
+    var rows=migrado ? [['idRota','Roteiro']] : Utilities.parseCsv(csv.content,';'), headers=rows.shift() || [];
     function idx(n) {return headers.indexOf(n);}
     if (idx('idRota')<0 || idx('Roteiro')<0) throw Error('CSV sem identidade de ponto/roteiro');
     var aliases=Object.create(null), rs=ss.getSheetByName(CADASTRO_ROTEIROS_SHEET_NAME);
@@ -2335,7 +2342,7 @@ var CADASTRO_PONTOS_SHEET_NAME = 'CadastroPontos';
 var CADASTRO_PONTOS_HEADERS = [
     'ID Rota', 'Cliente', 'Logradouro', 'Número', 'Complemento', 'CEP',
     'Telefone1', 'Telefone2', 'Roteiro', 'Ordem', 'Ativo', 'Excluido',
-    'Editado Em', 'Origem', 'Rev', 'Atualizado Em', 'Inclusao'
+    'Editado Em', 'Origem', 'Rev', 'Atualizado Em', 'Inclusao', 'PJ ID', 'Endereco Proprio'
 ];
 var CADASTRO_ROTEIROS_SHEET_NAME = 'CadastroRoteiros';
 var CADASTRO_ROTEIROS_HEADERS = [
@@ -2380,13 +2387,16 @@ function normalizeCadastroPonto_(raw, nowMs) {
     var excluido = cadastroFlag_(raw.excluido, 'Excluido');
     var cliente = cadastroText_(raw.cliente, 255, 'Cliente');
     var roteiro = cadastroText_(raw.roteiro, 255, 'Roteiro');
-    if (!excluido && (!cliente || !roteiro)) throw new Error('Cliente e roteiro são obrigatórios');
+    var pjId = raw.pj_id === undefined ? undefined : cadastroText_(raw.pj_id, 255, 'PJ ID');
+    if (!excluido && ((!cliente && !pjId) || !roteiro)) throw new Error('Cliente e roteiro são obrigatórios');
     var ordem = Number(String(raw.ordem === null || raw.ordem === undefined || raw.ordem === '' ? 0 : raw.ordem).replace(',', '.'));
     if (!isFinite(ordem) || ordem < 0 || ordem > 1000000) throw new Error('Ordem inválida');
     var origem = cadastroText_(raw.origem, 100, 'Origem');
     if (!origem) throw new Error('Origem obrigatória');
     return {
         idRota: idRota,
+        pj_id: pjId,
+        endereco_proprio: raw.endereco_proprio === undefined ? undefined : cadastroFlag_(raw.endereco_proprio, 'Endereço próprio'),
         cliente: cliente,
         logradouro: cadastroText_(raw.logradouro, 255, 'Logradouro'),
         numero: cadastroText_(raw.numero, 255, 'Número'),
@@ -2433,7 +2443,7 @@ function normalizeCadastroRoteiro_(raw, nowMs) {
 
 function cadastroPontoSignature_(r) {
     return JSON.stringify([r.cliente, r.logradouro, r.numero, r.complemento, r.cep, r.telefone1,
-        r.telefone2, r.roteiro, Number(r.ordem), Number(r.ativo), Number(r.excluido)]);
+        r.telefone2, r.roteiro, Number(r.ordem), Number(r.ativo), Number(r.excluido), r.pj_id, r.endereco_proprio]);
 }
 
 function cadastroRoteiroSignature_(r) {
@@ -2475,7 +2485,8 @@ function mergeCadastro_(existingByKey, incoming, keyOf, signatureOf) {
 
 function cadastroPontoToRow_(r, rev, atualizadoEm) {
     return [r.idRota, r.cliente, r.logradouro, r.numero, r.complemento, r.cep, r.telefone1, r.telefone2,
-        r.roteiro, r.ordem, r.ativo, r.excluido, r.editadoEm, r.origem, rev, atualizadoEm, JSON.stringify(r.inclusao || null)];
+        r.roteiro, r.ordem, r.ativo, r.excluido, r.editadoEm, r.origem, rev, atualizadoEm, JSON.stringify(r.inclusao || null),
+        r.pj_id, r.endereco_proprio];
 }
 
 function cadastroRowToPonto_(row) {
@@ -2486,7 +2497,9 @@ function cadastroRowToPonto_(row) {
         ordem: Number(row[9]) || 0, ativo: Number(row[10]) === 1 ? 1 : 0,
         excluido: Number(row[11]) === 1 ? 1 : 0, editadoEm: String(row[12]),
         origem: String(row[13]), rev: Number(row[14]) || 0, atualizadoEm: String(row[15] || ''),
-        inclusao: parseInclusao_(row[16])
+        inclusao: parseInclusao_(row[16]),
+        pj_id: String(row[17] || ''),
+        endereco_proprio: Number(row[18]) === 1 ? 1 : 0
     };
 }
 
@@ -2516,7 +2529,8 @@ function cadastroPontoToJson_(r) {
         id_rota: r.idRota, cliente: r.cliente, logradouro: r.logradouro, numero: r.numero,
         complemento: r.complemento, cep: r.cep, telefone1: r.telefone1, telefone2: r.telefone2,
         roteiro: r.roteiro, ordem: r.ordem, ativo: r.ativo, excluido: r.excluido,
-        editado_em: r.editadoEm, origem: r.origem, inclusao: r.inclusao || null
+        editado_em: r.editadoEm, origem: r.origem, inclusao: r.inclusao || null,
+        pj_id: r.pj_id, endereco_proprio: r.endereco_proprio
     };
 }
 
@@ -2540,8 +2554,8 @@ function getCadastroSheet_(name, headers) {
     }
     var header = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
     for (var i = 0; i < headers.length; i++) {
-        if (name === CADASTRO_PONTOS_SHEET_NAME && i === 16 && !header[i]) {
-            sheet.getRange(1,17).setValue('Inclusao'); continue;
+        if (name === CADASTRO_PONTOS_SHEET_NAME && i >= 16 && !header[i]) {
+            sheet.getRange(1,i + 1).setValue(headers[i]); continue;
         }
         if (String(header[i]) !== headers[i]) throw new Error('Cabeçalho inválido na aba ' + name);
     }
@@ -2572,8 +2586,11 @@ function paginateCadastroByRev_(records, limit) {
     var lastRev = records[cut - 1].rev;
     if (records[cut].rev === lastRev) {
         while (cut > 0 && records[cut - 1].rev === lastRev) cut--;
-        if (cut === 0) cut = limit; // grupo maior que o limite: segue assim mesmo
-        return { records: records.slice(0, cut), hasMore: true, cursor: cut === limit ? lastRev : records[cut - 1].rev };
+        if (cut === 0) {
+            cut = limit;
+            while (cut < records.length && records[cut].rev === lastRev) cut++;
+        }
+        return { records: records.slice(0, cut), hasMore: cut < records.length, cursor: cut < records.length ? records[cut - 1].rev : null };
     }
     return { records: records.slice(0, cut), hasMore: true, cursor: lastRev };
 }
@@ -2595,11 +2612,15 @@ function cadastroSync_(body) {
 
     try {
         var nowMs = Date.now();
-        var invalid = { pontos: [], roteiros: [] };
+        var invalid = { pontos: [], roteiros: [], pontosMotivos: [] };
+        function pontoInvalido(id, motivo) {
+            invalid.pontos.push(id);
+            invalid.pontosMotivos.push({id_rota:id,motivo:motivo});
+        }
         var pontos = [];
         pontosIn.forEach(function (raw) {
             try { pontos.push(normalizeCadastroPonto_(raw, nowMs)); }
-            catch (err) { invalid.pontos.push(String((raw && raw.id_rota) || '')); }
+            catch (err) { pontoInvalido(String((raw && raw.id_rota) || ''), err.message); }
         });
         var roteiros = [];
         roteirosIn.forEach(function (raw) {
@@ -2642,6 +2663,32 @@ function cadastroSync_(body) {
             orderP.forEach(function (key) { maxRev = Math.max(maxRev, existingP[key].rev); });
             orderR.forEach(function (key) { maxRev = Math.max(maxRev, existingR[key].rev); });
 
+            var migrado = cadastroMigrado_(), pjs;
+            pontos = pontos.filter(function(p) {
+                var old = existingP[p.idRota];
+                if (p.pj_id === undefined) p.pj_id = old ? old.pj_id : '';
+                if (p.endereco_proprio === undefined) {
+                    p.endereco_proprio = old ? old.endereco_proprio : 0;
+                    if (old && old.endereco_proprio) {
+                        ['logradouro','numero','complemento','cep'].forEach(function(campo) { p[campo] = old[campo]; });
+                    }
+                }
+                if (p.excluido) return true;
+                if (migrado && !p.pj_id && (!old || old.excluido || old.pj_id || (p.ativo && !old.ativo))) {
+                    pontoInvalido(p.idRota, 'Selecione uma PJ válida para a parada.');
+                    return false;
+                }
+                if (p.pj_id && (p.ativo || !old || old.pj_id !== p.pj_id)) {
+                    if (!pjs) pjs = new Map(lerArquivoClientes_().doc.pjs.map(function(pj) { return [pj.id,pj]; }));
+                    var pj = pjs.get(p.pj_id);
+                    if (!pj || (p.ativo && pj.ativo !== 1)) {
+                        pontoInvalido(p.idRota, 'A PJ da parada precisa existir e estar ativa para uso.');
+                        return false;
+                    }
+                    if (!p.cliente) p.cliente = pj.nome;
+                }
+                return true;
+            });
             var mergedP = mergeCadastro_(existingP, pontos, function (r) { return r.idRota; }, cadastroPontoSignature_);
             Object.keys(mergedP.changed).forEach(function(key) {
                 var old=existingP[key], next=mergedP.current[key];
@@ -2681,15 +2728,18 @@ function cadastroSync_(body) {
                 novidadesWarning = null;
             } catch(e) { novidadesWarning=e.message; }
             // Tudo que mudou depois de `since`, menos o que este próprio envio acabou de gravar.
-            var pullP = orderP.map(function (key) { return mergedP.current[key]; })
-                .filter(function (r) { return r.rev > since && !(wrote && r.rev === rev); });
+            function pullRegistro(r) {
+                return (r.rev > since || (migrado && since === 0 && body.incluirRevZero === true)) && !(wrote && r.rev === rev);
+            }
+            var pullP = orderP.map(function (key) { return mergedP.current[key]; }).filter(pullRegistro);
             var pullR = orderR.map(function (key) { return mergedR.current[key]; })
-                .filter(function (r) { return r.rev > since && !(wrote && r.rev === rev); });
+                .filter(pullRegistro);
             var page = paginateCadastroByRev_(pullP, CADASTRO_PULL_LIMIT);
 
             return jsonResponse_({
                 ok: true,
                 apiVersion: GAS_API_VERSION,
+                cadastroMigrado: migrado,
                 rev: rev,
                 novidadesWarning: novidadesWarning,
                 canonicos: mergedP.accepted.concat(mergedP.unchanged).map(function(key) { return cadastroPontoToJson_(mergedP.current[key]); }),
@@ -2754,4 +2804,130 @@ function nameSetCacheSuffix_(set) {
     var text = names.join('|');
     for (var i = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
     return ':n' + names.length + 'h' + hash;
+}
+
+
+var clientesGrupos_ = { pj: 'pjs', pf: 'pfs', vinculo: 'vinculos' };
+
+function cadastroMigrado_() {
+    return PropertiesService.getScriptProperties().getProperty('CADASTRO_CLIENTES_MIGRADO') === 'true';
+}
+
+function lerArquivoClientes_() {
+    var id = PropertiesService.getScriptProperties().getProperty('CADASTRO_CLIENTES_FILE_ID');
+    if (!id) throw new Error('Arquivo de clientes não configurado.');
+    var file = DriveApp.getFileById(id);
+    var doc = JSON.parse(file.getBlob().getDataAsString('UTF-8'));
+    if (!doc || doc.schemaVersion !== 1 || !Number.isSafeInteger(doc.rev) || doc.rev < 0 ||
+        !['pjs','pfs','vinculos','recibos'].every(function(k){return Array.isArray(doc[k]);}))
+        throw new Error('Formato do arquivo de clientes incompatível.');
+    return {file:file,doc:doc};
+}
+
+function clientesSync_(body) {
+    var auth = routeChangesAuthError_(body.token);
+    if (auth) return jsonResponse_({ok:false,error:auth});
+    var ops = body.operacoes || [];
+    if (!Array.isArray(ops) || ops.length > 500) return jsonResponse_({ok:false,error:'Lote de clientes inválido.'});
+    var lock = LockService.getScriptLock();
+    try {
+        lock.waitLock(30000);
+        var arquivo = lerArquivoClientes_(), doc = arquivo.doc;
+        var indices = {}, recibos = new Map(), bloqueados = new Set();
+        Object.keys(clientesGrupos_).forEach(function(tipo) {
+            var indice = new Map();
+            doc[clientesGrupos_[tipo]].forEach(function(r,i) {
+                if (!r || typeof r.id !== 'string' || !r.id || indice.has(r.id) ||
+                    !Number.isSafeInteger(r.rev) || r.rev < 0 || [0,1].indexOf(r.ativo) < 0)
+                    throw new Error('Registro inválido no arquivo de clientes.');
+                if (typeof r.criado_em !== 'string' || !Number.isFinite(Date.parse(r.criado_em)) ||
+                    typeof r.atualizado_em !== 'string' || !Number.isFinite(Date.parse(r.atualizado_em)) ||
+                    (tipo !== 'vinculo' && (typeof r.nome !== 'string' || !r.nome.trim())))
+                    throw new Error('Campos obrigatórios inválidos no arquivo de clientes.');
+                indice.set(r.id,i);
+            });
+            indices[tipo] = indice;
+        });
+        doc.vinculos.forEach(function(v) {
+            var pj = atual('pj',v.pj_id), pf = atual('pf',v.pf_id);
+            if (!pj || !pf || (v.ativo && (!pj.ativo || !pf.ativo)))
+                throw new Error('Referência inválida no arquivo de clientes.');
+        });
+        doc.recibos.forEach(function(r) {
+            if (!r || typeof r.opId !== 'string' || recibos.has(r.opId)) throw new Error('Recibo inválido no arquivo.');
+            recibos.set(r.opId,r);
+        });
+        var aceitas = [], conflitos = [], invalidas = [], alterado = false, pontosAtivos;
+        function atual(tipo,id) { return doc[clientesGrupos_[tipo]][indices[tipo].get(id)] || null; }
+        ops.forEach(function(op) {
+            var key, remoto = null;
+            try {
+                if (!op || !Object.prototype.hasOwnProperty.call(clientesGrupos_,op.tipo) ||
+                    typeof op.id !== 'string' || !op.id.trim() || typeof op.opId !== 'string' || !op.opId ||
+                    !Number.isSafeInteger(op.revBase) || op.revBase < 0 || !op.dados || op.dados.id !== op.id)
+                    throw new Error('Identificação da operação inválida.');
+                key = op.tipo + '/' + op.id;
+                remoto = atual(op.tipo,op.id);
+                if (recibos.has(op.opId)) {
+                    var recibo = recibos.get(op.opId);
+                    if (recibo.tipo !== op.tipo || recibo.id !== op.id || recibo.revBase !== op.revBase)
+                        throw new Error('Identificador de operação reutilizado.');
+                    aceitas.push(op.opId); return;
+                }
+                if (bloqueados.has(key) || op.revBase !== (remoto ? remoto.rev : 0)) {
+                    bloqueados.add(key);
+                    conflitos.push({opId:op.opId,remoto:remoto}); return;
+                }
+                var r = {};
+                var campos = op.tipo === 'vinculo' ? ['id','id_contato_origem','pj_id','pf_id','tipo_contato'] :
+                    ['id','nome','tipo','endereco','logradouro','numero','complemento','cep','telefone1','telefone2']
+                        .concat(op.tipo === 'pj' ? ['id_pj_origem','id_unico2','unidades'] : ['id_pf_origem']);
+                campos.concat(['criado_em','atualizado_em']).forEach(function(campo) {
+                    var valor = op.dados[campo];
+                    if (valor === undefined || valor === null) return;
+                    if (typeof valor !== 'string' && typeof valor !== 'number') throw new Error('Campo inválido: ' + campo);
+                    r[campo] = String(valor);
+                });
+                r.ativo = op.dados.ativo;
+                if ([0,1].indexOf(r.ativo) < 0) throw new Error('Situação inválida.');
+                if (op.tipo === 'vinculo') {
+                    var pj = atual('pj',r.pj_id), pf = atual('pf',r.pf_id);
+                    if (!pj || !pf || (r.ativo && (!pj.ativo || !pf.ativo))) throw new Error('Vínculo exige PJ e PF existentes e ativas.');
+                } else {
+                    if (typeof r.nome !== 'string' || !r.nome.trim()) throw new Error('Nome obrigatório.');
+                    if (!r.ativo && doc.vinculos.some(function(v){ return v.ativo && v[op.tipo + '_id'] === op.id; }))
+                        throw new Error('Existem vínculos ativos.');
+                    if (!r.ativo && op.tipo === 'pj') {
+                        if (!pontosAtivos) {
+                            try {
+                                var sh = getCadastroSheet_(CADASTRO_PONTOS_SHEET_NAME,CADASTRO_PONTOS_HEADERS);
+                                pontosAtivos = readCadastroRows_(sh,CADASTRO_PONTOS_HEADERS.length).map(cadastroRowToPonto_);
+                            } catch (err) { throw {infraestrutura:true,message:err.message}; }
+                        }
+                        if (pontosAtivos.some(function(p){return p.ativo && !p.excluido && p.pj_id === op.id;}))
+                            throw new Error('Existe ponto ativo associado à PJ.');
+                    }
+                }
+                r.rev = op.revBase + 1;
+                r.criado_em = (remoto && remoto.criado_em) || r.criado_em || new Date().toISOString();
+                r.atualizado_em = r.atualizado_em || r.criado_em;
+                if (!Number.isFinite(Date.parse(r.criado_em)) || !Number.isFinite(Date.parse(r.atualizado_em)))
+                    throw new Error('Data do cadastro inválida.');
+                var lista = doc[clientesGrupos_[op.tipo]], pos = indices[op.tipo].get(op.id);
+                if (pos === undefined) { indices[op.tipo].set(op.id,lista.length); lista.push(r); } else lista[pos] = r;
+                var reciboNovo = {opId:op.opId,tipo:op.tipo,id:op.id,revBase:op.revBase};
+                recibos.set(op.opId,reciboNovo); doc.recibos.push(reciboNovo);
+                doc.rev++; alterado = true; aceitas.push(op.opId);
+            } catch (e) {
+                if (e.infraestrutura) throw e;
+                if (key) bloqueados.add(key);
+                invalidas.push({opId:op && op.opId,motivo:e.message,remoto:remoto});
+            }
+        });
+        if (alterado) arquivo.file.setContent(JSON.stringify(doc));
+        return jsonResponse_({ok:true,clientesSync:true,rev:doc.rev,pjs:doc.pjs,pfs:doc.pfs,vinculos:doc.vinculos,
+            aceitas:aceitas,conflitos:conflitos,invalidas:invalidas});
+    } catch (e) {
+        return jsonResponse_({ok:false,error:e.message});
+    } finally { lock.releaseLock(); }
 }

@@ -7,7 +7,7 @@ const names = ['showWhatsappTab', 'refreshWhatsappQueue', 'toggleWhatsappOccurre
   'startWhatsappCampaign', 'selectWhatsappPhone', 'openCurrentWhatsapp',
   'confirmCurrentWhatsapp', 'deferCurrentWhatsapp', 'completeWhatsappCampaign',
   'exportWhatsappCampaign', 'applyWhatsappFilters', 'resolveWhatsappOccurrence',
-  'restoreWhatsappOccurrence'];
+  'restoreWhatsappOccurrence', 'toggleWhatsappRecipient', 'resumeDeferredWhatsapp'];
 const window = Object.fromEntries(names.map(name => [name, (...args) => calls.push([name, ...args])]));
 vm.runInNewContext(fs.readFileSync('whatsapp-events.js', 'utf8'), {
   window, document: { addEventListener: (type, listener) => { listeners[type] = listener; } }
@@ -20,11 +20,13 @@ dispatch('click', { action: 'mostrar-aba', tab: 'queue' });
 dispatch('click', { action: 'mostrar-aba', tab: 'history' });
 dispatch('click', { action: 'atualizar-fila' });
 dispatch('change', { changeAction: 'alternar-ocorrencia', occurrenceId: 'occ-1' });
+dispatch('change', { changeAction: 'alternar-destinatario', occurrenceId: 'occ-1', candidateId: 'recipient-1' });
 dispatch('click', { action: 'iniciar-campanha' });
 dispatch('click', { action: 'selecionar-telefone', slot: '2' });
 dispatch('click', { action: 'abrir-whatsapp' });
 dispatch('click', { action: 'confirmar-envio' });
 dispatch('click', { action: 'adiar-envio' });
+dispatch('click', { action: 'retomar-envio-adiado', itemId: 'item-9' });
 dispatch('click', { action: 'concluir-campanha' });
 dispatch('click', { action: 'exportar-campanha', campaignId: 'campaign-1' });
 dispatch('change', { changeAction: 'filtrar-fila' });
@@ -37,8 +39,8 @@ dispatch('click', { action: 'abrir-whatsapp' }, { disabled: true });
 assert.deepEqual(calls, [
   ['showWhatsappTab', 'queue'], ['showWhatsappTab', 'history'],
   ['refreshWhatsappQueue'], ['toggleWhatsappOccurrence', 'occ-1', true],
-  ['startWhatsappCampaign'], ['selectWhatsappPhone', 2], ['openCurrentWhatsapp'],
-  ['confirmCurrentWhatsapp'], ['deferCurrentWhatsapp'], ['completeWhatsappCampaign'],
+  ['toggleWhatsappRecipient', 'occ-1', 'recipient-1', true], ['startWhatsappCampaign'], ['selectWhatsappPhone', 2], ['openCurrentWhatsapp'],
+  ['confirmCurrentWhatsapp'], ['deferCurrentWhatsapp'], ['resumeDeferredWhatsapp', 'item-9'], ['completeWhatsappCampaign'],
   ['exportWhatsappCampaign', 'campaign-1'], ['applyWhatsappFilters'],
   ['refreshWhatsappQueue'],
   ['resolveWhatsappOccurrence', 'occ-9'], ['restoreWhatsappOccurrence', 'occ-9'],

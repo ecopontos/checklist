@@ -67,3 +67,17 @@ GAS_TOKEN=<token> node gas-teste/testar-gas.js "<URL do /exec>" --escrever --col
   `DRIVE_FOLDER_ID` e `CHECKLISTS_FOLDER_ID`.
 - Sem as abas `tblRotas`/`shtClientes`/`tblRoteiros`, só as alterações de pontos
   vindos do Access (fila legada) falham; o resto funciona.
+
+## Carregar o cadastro PJ e PF no piloto
+
+A carga usa um projeto isolado com as abas CadastroPontos, CadastroRoteiros e Coletas vazias. Faça primeiro a preparação acima. Antes de publicar o endpoint, carregue o lote conferido conforme o [roteiro de migração](../docs/migracao-cadastro-pj-pf.md).
+
+1. Crie cópias privadas de `cadastro.json` e `carga.json` no Drive de teste.
+2. Nas propriedades do projeto isolado, defina `PILOTO_PLANILHA_ID` com o mesmo ID de `SPREADSHEET_ID`, `PILOTO_CADASTRO_ORIGEM_ID` com o ID do primeiro JSON e `PILOTO_CARGA_ORIGEM_ID` com o ID do segundo. Defina também `PILOTO_CURSOR_MAXIMO` com o maior cursor de cadastro salvo pelos aparelhos participantes. Use zero quando todos os perfis forem novos.
+3. Execute `carregarPilotoCadastro`. A função valida o lote, cria uma cópia do cadastro de origem, carrega as abas e ativa o modo migrado no projeto de ensaio. Anote os totais, bytes e durações reportadas no registro de execução.
+4. Em perfis isolados, abra o endpoint e execute os casos de conferência do roteiro de migração. Se a preparação for interrompida, conserve a planilha e repita com os mesmos arquivos e propriedades. Para substituir o lote, use um novo projeto com uma nova planilha.
+
+
+## Extrair o retrato compartilhado
+
+Em um projeto de ensaio separado da carga, aponte `SPREADSHEET_ID` e `PILOTO_PLANILHA_ID` para uma cópia somente de conferência da planilha operacional. Defina `AMBIENTE_TESTE=sim` e `PILOTO_PASTA_RETRATO_ID` com o ID de uma pasta privada vazia. Quando já existir um cadastro compartilhado, configure `CADASTRO_CLIENTES_FILE_ID` com o ID de uma cópia isolada desse JSON. Execute apenas `retratarAbasPiloto`. A função lê as abas da cópia e grava `abas-compartilhadas.json` na pasta privada, com revisões, retiradas, inclusões antigas e atendimentos. Inclui `tblRotas`, `shtClientes` e `tblRoteiros` para reconciliar alterações que só existam nas abas legadas. Combine-o com o backup SQLite do app conforme o roteiro de migração.

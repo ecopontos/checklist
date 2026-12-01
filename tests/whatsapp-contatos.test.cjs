@@ -137,6 +137,42 @@ async function loadModule(context, filename) {
   );
   assert.strictEqual(contatosComRoteiroOrfao[0].nome, 'ORFAO', 'nome do cliente deve estar presente mesmo com roteiro desconhecido');
   console.log('Roteiro desconhecido com fallback roteiroNome vazio: OK');
+  db.db.run(`
+    INSERT INTO cadastro_pj (id, nome, telefone1, criado_em, atualizado_em)
+      VALUES ('pj1', 'Padaria atual', '4833334444', '', ''), ('pj2', 'Mercado atual', '', '', '');
+    INSERT INTO cadastro_pf (id, nome, telefone1, criado_em, atualizado_em)
+      VALUES ('pf1', 'Ana', '48991234567', '', ''),
+             ('pf2', 'Bia', '5548991234567', '', ''),
+             ('pf3', 'Clara', '123', '', '');
+    INSERT INTO cadastro_vinculo (id, pj_id, pf_id, tipo_contato, criado_em, atualizado_em)
+      VALUES ('v1', 'pj1', 'pf1', 'Gestora', '', ''),
+             ('v2', 'pj2', 'pf1', 'Recepção', '', ''),
+             ('v3', 'pj1', 'pf2', 'Proprietária', '', ''),
+             ('v4', 'pj1', 'pf3', '', '', '');
+    UPDATE clientes SET pj_id = 'pj1' WHERE id_rota = '1';
+    UPDATE clientes SET pj_id = 'pj2' WHERE id_rota = '2';
+  `);
+  const directory = db.getWhatsappContactDirectory();
+  const [first, second] = ['1', '2'].map(id => directory.find(row => row.idRota === id));
+  assert.strictEqual(first.cliente, 'Padaria atual');
+  assert.strictEqual(second.cliente, 'Mercado atual');
+  assert.deepStrictEqual(Array.from(first.candidates, candidate => candidate.nome),
+    ['Ana', 'Bia', 'Clara', 'Telefone da PJ']);
+  assert.deepStrictEqual(Array.from(first.candidates, candidate => candidate.digits),
+    ['5548991234567', '5548991234567', '', '554833334444']);
+  assert.strictEqual(first.candidates[0].papel, 'Gestora');
+  assert.strictEqual(second.candidates[0].papel, 'Recepção');
+  assert.strictEqual(first.candidates[0].pfId, second.candidates[0].pfId);
+  assert.notStrictEqual(first.candidates[0].vinculoId, second.candidates[0].vinculoId);
+  assert.strictEqual(second.candidates[0].pjId, 'pj2');
+
+  const flat = db.getContatosWhatsapp(roteiroId).filter(candidate => candidate.idRota === '1');
+  assert.deepStrictEqual(Array.from(flat, candidate => [candidate.nome, candidate.telefoneDigits]),
+    [['Ana', '5548991234567'], ['Bia', '5548991234567'], ['Clara', ''], ['Telefone da PJ', '554833334444']]);
+  db.db.run("UPDATE cadastro_vinculo SET pf_id = 'pf2' WHERE id = 'v1'");
+  const changed = db.getWhatsappContactDirectory().find(row => row.idRota === '1').candidates.find(c => c.vinculoId === 'v1');
+  assert.strictEqual(changed.digits, first.candidates[0].digits);
+  assert.notStrictEqual(changed.candidateId, first.candidates[0].candidateId);
 })().catch(error => {
   console.error(error);
   process.exit(1);

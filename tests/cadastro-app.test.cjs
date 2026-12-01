@@ -48,19 +48,19 @@ test('reordenar ou inativar protege o ponto de ser desfeito por um CSV antigo', 
   assert.equal(Number(ponto(db, '1').ordem), 2);
 });
 
-test('novo ponto ganha id APP-n, vai para o fim do roteiro e pode ser reordenado', async () => {
+test('novo ponto ganha id APP-UUID, vai para o fim do roteiro e pode ser reordenado', async () => {
   const db = await setup();
   db.importRoteirosCsv(csv(linha(1, 'SAT01', 'A', 1), linha(2, 'SAT01', 'B', 2)));
   const rid = ponto(db, '1').roteiro_id;
   const novo = db.criarPonto({ cliente: '  Padaria   Nova ', roteiroId: rid, telefone1: '48999990000' });
-  assert.equal(novo, 'APP-1');
-  assert.equal(db.criarPonto({ cliente: 'Outro', roteiroId: rid }), 'APP-2');
-  assert.equal(ponto(db, 'APP-1').cliente, 'Padaria Nova');
-  assert.equal(Number(ponto(db, 'APP-1').ordem), 3);
-  assert.ok(ponto(db, 'APP-1').editado_em);
+  assert.match(novo, /^APP-[a-f0-9-]{36}$/i);
+  const outro = db.criarPonto({ cliente: 'Outro', roteiroId: rid });
+  assert.equal(ponto(db, novo).cliente, 'Padaria Nova');
+  assert.equal(Number(ponto(db, novo).ordem), 3);
+  assert.ok(ponto(db, novo).editado_em);
   assert.throws(() => db.criarPonto({ idRota: '1', cliente: 'X', roteiroId: rid }), /Já existe/);
   assert.throws(() => db.criarPonto({ cliente: '', roteiroId: rid }), /nome do cliente/);
-  const r = db.applyRoteiroOrder(rid, ['APP-1', '1', '2', 'APP-2']);
+  const r = db.applyRoteiroOrder(rid, [novo, '1', '2', outro]);
   assert.equal(r.count > 0, true);
   assert.equal(db.getPendingRoteiroChangesCount(), 2, 'so os pontos do Access entram na fila de sincronizacao');
 });
@@ -102,7 +102,7 @@ test('roteiro: criar, renomear com alias e tipo de residuo preservado na importa
 test('exporta o CSV legado e reimporta sem perder dados', async () => {
   const db = await setup();
   db.importRoteirosCsv(csv(linha(1, 'SAT01', '"Cliente; com ""aspas"""', 1)));
-  db.criarPonto({ cliente: 'Do app', roteiroId: ponto(db, '1').roteiro_id, logradouro: 'Rua Nova', numero: '7' });
+  const novo = db.criarPonto({ cliente: 'Do app', roteiroId: ponto(db, '1').roteiro_id, logradouro: 'Rua Nova', numero: '7' });
   const exportado = db.exportRoteirosCsv();
   assert.match(exportado, /^Fonte;idRota;Inativo;Ordem;Roteiro;Cliente;logradouro;Número;CEP;Complemento;Telefone1;Telefone2;TipoResiduo\r\n/);
   assert.match(exportado, /"Cliente; com ""aspas"""/);
@@ -111,8 +111,8 @@ test('exporta o CSV legado e reimporta sem perder dados', async () => {
   const outro = await setup();
   const r = outro.importRoteirosCsv(exportado);
   assert.equal(r.clientes, 2);
-  assert.equal(ponto(outro, 'APP-1').cliente, 'Do app');
-  assert.equal(ponto(outro, 'APP-1').logradouro, 'Rua Nova');
+  assert.equal(ponto(outro, novo).cliente, 'Do app');
+  assert.equal(ponto(outro, novo).logradouro, 'Rua Nova');
   assert.equal(ponto(outro, '1').cliente, 'Cliente; com "aspas"');
 });
 
@@ -134,4 +134,54 @@ test('importacao ignora linhas com id_rota invalido e informa quais', async () =
   assert.equal(r.idRotasInvalidos.length, 1);
   assert.equal(ponto(db, '1').cliente, 'Bom');
   assert.equal(ponto(db, '3').cliente, 'Outro bom');
+});
+
+test('cadastro local salva PJ e cria operação durável', async () => {
+  const db = await setup();
+  const pj = db.salvarEntidadeCadastro('pj', { nome: 'Acme', idPJ: 'LEG-1', endereco: 'Rua A', telefone1: '48999990000' });
+  assert.ok(pj.id);
+  assert.equal(db.listarEntidadesCadastro('pj')[0].nome, 'Acme');
+  const ops = db.listarOperacoesCadastroPendentes();
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].tipo, 'pj');
+  assert.equal(ops[0].id, pj.id);
+  assert.equal(ops[0].dados.nome, 'Acme');
+  assert.equal(typeof ops[0].revBase, 'number');
+});
+
+test('cadastro permite PF compartilhada e retirada isolada de vínculo', async () => {
+  const db = await setup();
+  const pj1 = db.salvarEntidadeCadastro('pj', { nome: 'A' });
+  const pj2 = db.salvarEntidadeCadastro('pj', { nome: 'B' });
+  const pf = db.salvarEntidadeCadastro('pf', { nome: 'Maria', telefone1: '48999990000' });
+  const v1 = db.salvarEntidadeCadastro('vinculo', { pj_id: pj1.id, pf_id: pf.id, TipoContato: 'Gestora' });
+  const v2 = db.salvarEntidadeCadastro('vinculo', { pj_id: pj2.id, pf_id: pf.id, TipoContato: 'Financeiro' });
+  assert.equal(db.listarEntidadesCadastro('vinculo').length, 2);
+  db.retirarEntidadeCadastro('vinculo', v1.id);
+  assert.equal(db.listarEntidadesCadastro('vinculo').length, 1);
+  assert.equal(db.listarEntidadesCadastro('vinculo')[0].id, v2.id);
+});
+
+test('retirada de PJ em uso devolve dependências ativas', async () => {
+  const db = await setup();
+  const pj = db.salvarEntidadeCadastro('pj', { nome: 'A' });
+  const roteiro = db.criarRoteiro('R');
+  db.criarPonto({ cliente: 'A', roteiroId: roteiro.id, pj_id: pj.id });
+  assert.throws(() => db.retirarEntidadeCadastro('pj', pj.id), error => {
+    assert.equal(error.code, 'CADASTRO_DEPENDENCIAS_ATIVAS');
+    assert.equal(error.dependencias.length, 1);
+    return true;
+  });
+});
+
+test('edição parcial preserva campos e vínculo não aceita PF retirada', async () => {
+  const db = await setup();
+  const pj = db.salvarEntidadeCadastro('pj', { nome: 'A', telefone1: '111', logradouro: 'Rua A' });
+  const pf = db.salvarEntidadeCadastro('pf', { nome: 'Maria' });
+  db.salvarEntidadeCadastro('pf', { id: pf.id, ativo: false });
+  assert.throws(() => db.salvarEntidadeCadastro('vinculo', { pj_id: pj.id, pf_id: pf.id }), /PJ e PF ativas/);
+  const edited = db.salvarEntidadeCadastro('pj', { id: pj.id, nome: 'B' });
+  assert.equal(edited.telefone1, '111');
+  assert.equal(edited.logradouro, 'Rua A');
+  assert.equal(edited.rev, 2);
 });

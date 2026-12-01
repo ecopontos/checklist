@@ -9,6 +9,26 @@ const ponto = (id, over = {}) => ({ id_rota: id, cliente: `Cliente ${id}`, logra
   editado_em: T(0), origem: 'dev-a', ...over });
 const roteiro = (chave, over = {}) => ({ chave, nome: chave, tipo_residuo: 'Vidro', apelidos: [], editado_em: T(0), origem: 'dev-a', ...over });
 
+test('modo migrado exige PJ e gravações de clientes antigos preservam vínculo e endereço próprio', () => {
+  const h = harness({ migrado: true });
+  const op = { opId: 'op', tipo: 'pj', id: 'empresa', revBase: 0, dados: { id: 'empresa', nome: 'Empresa', ativo: 1 } };
+  assert.equal(JSON.parse(h.context.clientesSync_({ token: h.token, operacoes: [op] }).value).ok, true);
+  const invalido = h.sync({ pontos: [ponto('sem-pj'), ponto('orfao', { pj_id: 'inexistente' })] });
+  assert.deepEqual(invalido.accepted.pontos, []);
+  assert.match(invalido.invalid.pontosMotivos[0].motivo, /PJ/);
+  assert.deepEqual(h.sync({ pontos: [ponto('p1', { pj_id: 'empresa', endereco_proprio: 1, logradouro: 'Rua operacional' })] }).accepted.pontos, ['p1']);
+
+  h.sync({ pontos: [ponto('p1', { editado_em: T(1), ordem: 5, logradouro: 'Rua desatualizada' })] });
+  const [atual] = h.sync({ since: 0 }).pontos;
+  assert.equal(atual.pj_id, 'empresa');
+  assert.equal(atual.endereco_proprio, 1);
+  assert.equal(atual.logradouro, 'Rua operacional');
+  assert.equal(atual.ordem, 5);
+  const retirada = { ...op, opId: 'retirar', revBase: 1, dados: { ...op.dados, ativo: 0 } };
+  const resposta = JSON.parse(h.context.clientesSync_({ token: h.token, operacoes: [retirada] }).value);
+  assert.match(resposta.invalidas[0].motivo, /ponto ativo/i);
+});
+
 test('exige o token das alteracoes', () => {
   const h = harness();
   assert.equal(JSON.parse(h.context.cadastroSync_({ token: 'errado', pontos: [] }).value).ok, false);
@@ -140,6 +160,25 @@ test('paginacao nao parte um grupo de mesma revisao', () => {
   assert.equal(h.context.paginateCadastroByRev_(recs.slice(), 100).hasMore, false);
 });
 
+test('carga importa todos os pontos quando uma revisão ultrapassa 1500 linhas', () => {
+  const h = harness({ migrado: true });
+  const sh = new Sheet();
+  sh.rows = [Array.from(h.context.CADASTRO_PONTOS_HEADERS)];
+  for (let i = 1; i <= 1502; i++) {
+    const p = h.context.normalizeCadastroPonto_(ponto(String(i)), Date.now());
+    sh.rows.push(Array.from(h.context.cadastroPontoToRow_(p, i === 1502 ? 8 : 7, T(0))));
+  }
+  h.sheets.set('CadastroPontos', sh);
+  const primeira = h.sync({ since: 0 });
+  assert.equal(primeira.ok, true, primeira.error);
+  assert.equal(primeira.pontos.length, 1501);
+  assert.equal(primeira.hasMore, true);
+  assert.equal(primeira.cursor, 7);
+  const segunda = h.sync({ since: primeira.cursor });
+  assert.deepEqual(segunda.pontos.map(p => p.id_rota), ['1502']);
+  assert.equal(segunda.hasMore, false);
+});
+
 test('consultas de coleta por roteiro entendem o nome antigo e o novo', () => {
   const h = harness();
   const coletas = new Sheet();
@@ -165,4 +204,60 @@ test('status informa capacidades de cadastro e novidades', () => {
   assert.ok(status.apiVersion >= 17);
   assert.equal(status.novidadesRoteiros, true);
   assert.equal(status.cadastro, true);
+});
+
+test('clientes exigem token e confirmam reenvio sem incrementar revisao', () => {
+  const h = harness();
+  const sync = (token, operacoes) => JSON.parse(h.context.doPost({postData:{contents:JSON.stringify({action:'clientesSync',token,operacoes})}}).value);
+  const op = {opId:'primeira',tipo:'pj',id:'empresa',revBase:0,dados:{id:'empresa',nome:'Empresa',ativo:1}};
+  assert.equal(sync('errado',[]).ok,false);
+  assert.equal(sync(h.token,[op]).rev,1);
+  const repetida = sync(h.token,[op]);
+  assert.equal(repetida.rev,1);
+  assert.equal(repetida.aceitas[0],'primeira');
+  assert.equal(sync(h.token,[{...op,opId:'outra'}]).conflitos[0].remoto.nome,'Empresa');
+});
+
+
+test('clientes mantém operações independentes e falha de leitura não sobrescreve o Drive', () => {
+  const h = harness();
+  const call = ops => JSON.parse(h.context.clientesSync_({token:h.token,operacoes:ops}).value);
+  const op = (id,tipo,dados) => ({opId:id,id,tipo,revBase:0,dados:{id,ativo:1,...dados}});
+  assert.equal(call([op('a','pj',{nome:'A'})]).rev,1);
+  const r = call([op('ligacao','vinculo',{pj_id:'a',pf_id:'ausente'}),op('b','pf',{nome:'B'})]);
+  assert.deepEqual(r.aceitas,['b']);
+  assert.equal(r.invalidas[0].opId,'ligacao');
+  assert.equal(r.pjs[0].nome,'A');
+  let gravacoes = 0;
+  h.context.DriveApp.getFileById = () => ({getBlob:() => ({getDataAsString:() => 'arquivo incompleto'}),setContent:() => gravacoes++});
+  assert.equal(call([op('c','pj',{nome:'C'})]).ok,false);
+  assert.equal(gravacoes,0);
+});
+
+
+test('falha ao conferir paradas cancela o lote inteiro e permite repetir', () => {
+  const h = harness();
+  const op = (id,ativo) => ({opId:id,tipo:'pj',id,revBase:0,dados:{id,ativo,nome:id}});
+  const lote = [op('nova',1),op('retirada',0)];
+  const sync = ops => JSON.parse(h.context.clientesSync_({token:h.token,operacoes:ops}).value);
+  const original = h.context.getCadastroSheet_;
+  h.context.getCadastroSheet_ = () => {throw new Error('Planilha indisponível');};
+  assert.equal(sync(lote).ok,false);
+  h.context.getCadastroSheet_ = original;
+  assert.equal(sync([]).rev,0);
+  assert.deepEqual(sync(lote).aceitas,['nova','retirada']);
+});
+
+
+test('documento com registro incompleto ou referência órfã recusa leitura e escrita', () => {
+  const h = harness(), base = {id:'pj',ativo:1,rev:1,nome:'PJ',criado_em:T(0),atualizado_em:T(0)};
+  let gravacoes = 0;
+  for (const [pj,vinculos] of [[{...base,nome:''},[]],[{...base,criado_em:'inválida'},[]],
+      [base,[{...base,id:'v',pj_id:'pj',pf_id:'órfã'}]]]) {
+    const doc = {schemaVersion:1,rev:1,pjs:[pj],pfs:[],vinculos,recibos:[]};
+    h.context.DriveApp.getFileById = () => ({getBlob:() => ({getDataAsString:() => JSON.stringify(doc)}),setContent:() => gravacoes++});
+    const op = {opId:'nova',id:'nova',tipo:'pj',revBase:0,dados:{id:'nova',ativo:1,nome:'Outra'}};
+    for (const operacoes of [[],[op]]) assert.equal(JSON.parse(h.context.clientesSync_({token:h.token,operacoes}).value).ok,false);
+  }
+  assert.equal(gravacoes,0);
 });

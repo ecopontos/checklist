@@ -134,3 +134,70 @@ test('o script de preparacao nao fica na pasta gas/, que e enviada para producao
   assert.equal(fs.existsSync('gas/PrepararTeste.gs'), false);
   assert.match(fs.readFileSync('prepare-dist.js', 'utf8'), /'gas-teste'/, 'fora do build do app');
 });
+
+test('carrega uma cópia do cadastro e ativa apenas o piloto vazio', () => {
+  const a = ambiente();
+  a.context.prepararTeste();
+  a.properties.set('PILOTO_PLANILHA_ID', 'ss-teste');
+  a.properties.set('PILOTO_CURSOR_MAXIMO', '9600');
+  a.properties.set('PILOTO_CADASTRO_ORIGEM_ID', 'cadastro-origem');
+  a.properties.set('PILOTO_CARGA_ORIGEM_ID', 'carga-origem');
+  const data = '2026-11-30T00:00:00.000Z';
+  const cadastro = { schemaVersion: 1, rev: 0, recibos: [], pfs: [], vinculos: [],
+    pjs: [{ id: 'pj-1', nome: 'Teste privado', rev: 0, ativo: 1, criado_em: data, atualizado_em: data }] };
+  const anterior = { inclusao_id: 'inc-anterior', id_rota: '9', roteiro_chave: 'sat00', baseline: true, atual: false, rev: 42 };
+  const inclusao = { inclusao_id: 'inc-atual', id_rota: '9', roteiro_chave: 'sat01', incluido_em: data,
+    baseline: false, atual: true, rev: 43, atendimento: { data: '2026-11-30', sync_id: 'coleta-9' } };
+  const carga = { apta: false, revisaoCadastroBase: 9500, revisaoNovidadesBase: 875,
+    novidades: [anterior, inclusao],
+    roteiros: [{ chave: 'sat01', nome: 'Nome atual', apelidos: ['SAT01'], editado_em: data, origem: 'TESTE' }],
+    pontos: [{ id_rota: '9', pj_id: 'pj-1', cliente: 'Teste privado', roteiro: 'SAT01', inclusao, editado_em: data, origem: 'TESTE' }] };
+  const ler = valor => ({ getSize: () => Buffer.byteLength(JSON.stringify(valor)), getBlob: () => ({ getDataAsString: () => JSON.stringify(valor) }) });
+  const arquivos = new Map([['cadastro-origem', { ...ler(cadastro), makeCopy: () => {
+    arquivos.set('cadastro-copia', ler(cadastro));
+    return { getId: () => 'cadastro-copia' };
+  } }], ['carga-origem', ler(carga)]]);
+  a.context.DriveApp.getFileById = id => arquivos.get(id);
+  assert.throws(() => a.context.carregarPilotoCadastro(), /lote|diverg/i);
+  assert.equal(arquivos.has('cadastro-copia'), false);
+  carga.apta = true;
+  const sheet = a.sheets.get('CadastroPontos');
+  sheet.maxRows = 1;
+  sheet.maxColumns = 17;
+  a.context.SpreadsheetApp.flush = () => { throw new Error('interrompido'); };
+  assert.throws(() => a.context.carregarPilotoCadastro(), /interrompido/);
+  assert.equal(a.properties.has('CADASTRO_CLIENTES_FILE_ID'), false);
+  assert.equal(a.properties.has('CADASTRO_CLIENTES_MIGRADO'), false);
+  assert.equal(sheet.getMaxRows(), 2);
+  assert.equal(sheet.getMaxColumns(), 19);
+  const previa = arquivos.get('cadastro-copia');
+  a.context.SpreadsheetApp.flush = () => {};
+  const resultado = a.context.carregarPilotoCadastro();
+  assert.equal(arquivos.get('cadastro-copia'), previa);
+  assert.equal(resultado.pontos, 1);
+  assert.equal(a.properties.get('CADASTRO_CLIENTES_FILE_ID'), 'cadastro-copia');
+  assert.equal(a.properties.get('CADASTRO_CLIENTES_MIGRADO'), 'true');
+  const ponto = a.sheets.get('CadastroPontos').rows[1];
+  assert.equal(ponto[17], 'pj-1');
+  assert.ok(ponto[14] > 9600);
+  const delta = JSON.parse(a.context.cadastroSync_({
+    token: a.properties.get('ROUTE_CHANGES_TOKEN'), since: 9600, pontos: [], roteiros: []
+  }).getContent());
+  assert.deepEqual(delta.pontos.map(p => p.id_rota), ['9']);
+  const salvo = JSON.parse(ponto[16]);
+  assert.equal(salvo.roteiro_chave, 'sat01');
+  assert.equal(salvo.atendimento.sync_id, 'coleta-9');
+  assert.ok(salvo.rev > 875);
+  assert.ok(a.sheets.get('NovidadesRoteiros').rows[1][8] > 875);
+  assert.equal(a.sheets.get('NovidadesRoteiros').rows[2][7], 'coleta-9');
+  const pasta = a.context.DriveApp.createFolder();
+  a.properties.set('PILOTO_PASTA_RETRATO_ID', pasta.id);
+  a.context.retratarAbasPiloto();
+  const retrato = JSON.parse(pasta.arquivos[0].texto);
+  assert.equal(retrato.revisaoCadastroBase, Number(ponto[14]));
+  assert.ok(retrato.legado.cabecalhos.pontos.includes('Ordem'));
+  assert.equal(retrato.legado.pontos.length, 6);
+  assert.equal(retrato.novidades.find(i => i.atual).atendimento.sync_id, 'coleta-9');
+  assert.equal(retrato.pjs[0].id, 'pj-1');
+  assert.throws(() => a.context.carregarPilotoCadastro(), /vazio|ativado/);
+});

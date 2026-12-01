@@ -2,7 +2,7 @@
 // VERSION acompanha a versão do package.json (tests/pwa.test.cjs confere):
 // cada release gera um cache novo e apaga o anterior. Requisições para o GAS
 // (outra origem) nunca passam por aqui.
-const VERSION = '1.8.3';
+const VERSION = '1.8.4';
 const CACHE = `satelite-app-${VERSION}`;
 const FONT_CACHE = 'satelite-fonts';
 
@@ -14,6 +14,7 @@ const PRECACHE = [
     'ajuda-coleta.html',
     'ajuda-integracao-access.html',
     'analise.html',
+    'clientes.html',
     'coleta-checklist.html',
     'dashboard.html',
     'imprimir.html',
@@ -22,6 +23,7 @@ const PRECACHE = [
     'coleta-desktop.css',
     'theme.css',
     'coleta-operation.js',
+    'clientes.js',
     'coleta-sync.js',
     'config.js',
     'dashboard-metrics.js',

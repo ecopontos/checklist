@@ -17,14 +17,44 @@ export function idRotaValido(value) {
 }
 const IDB_NAME = 'satelite-checklist';
 const IDB_STORE = 'kv';
+const IDB_VERSION = 2;
+const DB_LOCK = `${IDB_NAME}:${DB_KEY}`;
+
+class DatabaseUpgradeBlocked extends Error {}
+
+function showDatabaseNotice(message) {
+    const notice = document.createElement('section');
+    notice.setAttribute('role', 'alert');
+    Object.assign(notice.style, {
+        position: 'fixed', inset: '0', zIndex: '2147483647', background: '#fff',
+        color: '#222', padding: '2rem', font: '1rem system-ui'
+    });
+    const text = document.createElement('p');
+    text.textContent = message;
+    const retry = document.createElement('button');
+    retry.textContent = 'Recarregar';
+    retry.addEventListener('click', () => location.reload());
+    notice.append(text, retry);
+    document.body.append(notice);
+    retry.focus?.();
+}
 
 function idbOpen() {
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open(IDB_NAME, 1);
-        request.onupgradeneeded = () => request.result.createObjectStore(IDB_STORE);
-        request.onsuccess = () => resolve(request.result);
+        const request = indexedDB.open(IDB_NAME, IDB_VERSION);
+        let blocked = false;
+        request.onupgradeneeded = event => {
+            if (event.oldVersion === 0) request.result.createObjectStore(IDB_STORE);
+        };
+        request.onsuccess = () => {
+            if (blocked) request.result.close();
+            else resolve(request.result);
+        };
         request.onerror = () => reject(request.error);
-        request.onblocked = () => reject(new Error('IndexedDB bloqueado por outra aba.'));
+        request.onblocked = () => {
+            blocked = true;
+            reject(new DatabaseUpgradeBlocked('Feche as abas e janelas com a versão anterior do aplicativo para concluir a atualização do banco local. Depois, recarregue esta página.'));
+        };
     });
 }
 
@@ -46,7 +76,37 @@ class AppDatabase {
         this._pendingBytes = null;
         this._writing = null;
         this._resetting = false;
-        this._saveErrorNotified = false;
+        this._saveErrorNotice = null;
+        this._releaseLock = null;
+        this._inactive = false;
+        this._initializing = null;
+        this._readOnly = false;
+    }
+
+    async _acquireLock() {
+        const locks = globalThis.navigator?.locks;
+        if (!locks?.request) {
+            throw new Error('Este navegador não oferece o bloqueio necessário para proteger os dados em várias abas. Use um navegador atualizado e abra o aplicativo por HTTPS.');
+        }
+        await new Promise((resolve, reject) => {
+            locks.request(DB_LOCK, { ifAvailable: true }, lock => {
+                if (!lock) {
+                    reject(new Error('O aplicativo está em uso em outra aba ou janela. Salve o trabalho nessa aba e feche-a antes de recarregar aqui.'));
+                    return;
+                }
+                return new Promise(release => {
+                    this._releaseLock = release;
+                    resolve();
+                });
+            }).catch(error => reject(new Error('O navegador bloqueou o acesso exclusivo aos dados locais.', { cause: error })));
+        });
+    }
+
+    _releaseDatabaseLock() {
+        this._idb?.close();
+        this._idb = null;
+        this._releaseLock?.();
+        this._releaseLock = null;
     }
 
     // Abre o IndexedDB e devolve os bytes salvos. Na primeira execução migra o
@@ -89,18 +149,77 @@ class AppDatabase {
             const href = link.href;
             if (!href || href.startsWith('javascript:') || new URL(href).origin !== location.origin) return;
             event.preventDefault();
-            this.flush().finally(() => { location.href = href; });
+            this.flush({ exigirPersistencia: true }).then(() => { location.href = href; })
+                .catch(() => {});
         }, true);
         window.addEventListener('beforeunload', event => {
             if (!this.hasPendingWrites()) return;
             event.preventDefault();
             event.returnValue = '';
         });
+        window.addEventListener('pagehide', () => {
+            if (this.hasPendingWrites()) return;
+            this._inactive = true;
+            this._releaseDatabaseLock();
+        });
+        window.addEventListener('pageshow', event => {
+            if (event.persisted && this._inactive) location.reload();
+        });
     }
 
-    async init() {
-        if (this.db) return;
+    init({ somenteLeitura = false } = {}) {
+        if (!this._initializing) {
+            this._readOnly = somenteLeitura;
+            this._initializing = somenteLeitura ? this._openSnapshot() : this._init();
+        }
+        return this._initializing;
+    }
 
+    // A janela de impressão usa os dados confirmados pela aba de Roteiros.
+    async _openSnapshot() {
+        const conn = await idbOpen();
+        let bytes;
+        try {
+            bytes = await idbRun(conn, 'readonly', store => store.get(DB_KEY));
+        } finally {
+            conn.close();
+        }
+        if (!bytes) throw new Error('Nenhum banco local disponível para impressão.');
+        this.SQL = await initSqlJs({ locateFile: file => `./vendor/${file}` });
+        this.db = new this.SQL.Database(new Uint8Array(bytes));
+    }
+
+    async _init() {
+        const browser = typeof window !== 'undefined' && typeof document !== 'undefined';
+        if (browser) {
+            try {
+                await this._acquireLock();
+            } catch (error) {
+                showDatabaseNotice(error.message);
+                throw error;
+            }
+        }
+        try {
+            await this._openDatabase(browser);
+            if (browser) {
+                await this.flush({ exigirPersistencia: true });
+                this._installUnloadGuard();
+            }
+        } catch (cause) {
+            if (!browser) throw cause;
+            this._saveErrorNotice?.remove();
+            this._saveErrorNotice = null;
+            this.db?.close();
+            this.db = null;
+            this._releaseDatabaseLock();
+            const error = cause instanceof DatabaseUpgradeBlocked ? cause
+                : new Error('Não foi possível abrir ou gravar o armazenamento local. Verifique se o navegador permite armazenar os dados deste aplicativo e recarregue.', { cause });
+            showDatabaseNotice(error.message);
+            throw error;
+        }
+    }
+
+    async _openDatabase(browser) {
         // Load sql.js
         this.SQL = await initSqlJs({
             locateFile: file => `./vendor/${file}`
@@ -110,13 +229,14 @@ class AppDatabase {
         if (typeof indexedDB !== 'undefined' && indexedDB) {
             try {
                 savedBytes = await this._loadFromIndexedDb();
-                this._installUnloadGuard();
             } catch (error) {
+                if (browser) throw error;
                 console.warn('IndexedDB indisponível; usando localStorage.', error);
                 this._idb = null;
             }
         }
         if (!this._idb) {
+            if (browser) throw new Error('IndexedDB indisponível.');
             const savedDb = localStorage.getItem(DB_KEY);
             if (savedDb) savedBytes = new Uint8Array(JSON.parse(savedDb));
         }
@@ -187,6 +307,10 @@ class AppDatabase {
         // roteiro em todos os dispositivos mesmo depois de renomeado.
         addColumn('roteiros', 'chave');
         this.db.run(`
+            CREATE TABLE IF NOT EXISTS cadastro_sync_cursor (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                revisao INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS roteiro_alias (
                 nome_origem TEXT PRIMARY KEY,
                 roteiro_id INTEGER NOT NULL
@@ -197,6 +321,8 @@ class AppDatabase {
             );
         `);
         addColumn('cliente_excluido', 'enviado_em');
+        // O marcador legado podia avançar antes da gravação do SQLite. Releia desde zero.
+        localStorage.removeItem?.('app3_cadastro_rev');
         this.save();
     }
 
@@ -244,7 +370,7 @@ class AppDatabase {
             if (!i.inclusao_id || !idRotaValido(i.id_rota) || i.roteiro_chave !== roteiro_chave ||
                 (!i.baseline && !Number.isFinite(Date.parse(i.incluido_em)))) throw Error('Inclusão inválida');
         }
-        this._persistAtomic(() => {
+        this._mutate(() => {
             const previous = this._queryRows('SELECT rev FROM novidades_revisoes WHERE roteiro_chave=?',[roteiro_chave])[0];
             if (previous && previous.rev > rev) return;
             for (const i of inclusoes) {
@@ -281,7 +407,7 @@ class AppDatabase {
             ['roteiro_snapshot', 'TEXT'],
             ['context_source', 'TEXT']
         ];
-        this._persistAtomic(() => {
+        this._mutate(() => {
             additions.forEach(([name, type]) => {
                 if (!cols.includes(name)) this.db.run(`ALTER TABLE coletas ADD COLUMN ${name} ${type}`);
             });
@@ -320,6 +446,8 @@ class AppDatabase {
                 roteiro_id INTEGER,
                 ordem INTEGER,
                 ativo INTEGER DEFAULT 1,
+                pj_id TEXT,
+                endereco_proprio INTEGER DEFAULT 0,
                 last_sync TEXT,
                 sync_id TEXT,
                 FOREIGN KEY (roteiro_id) REFERENCES roteiros(id)
@@ -407,11 +535,47 @@ class AppDatabase {
                 id_rota TEXT PRIMARY KEY,
                 logradouro TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS cadastro_pj (
+                id TEXT PRIMARY KEY, id_pj_origem TEXT, id_unico2 TEXT, nome TEXT NOT NULL,
+                tipo TEXT, endereco TEXT, telefone1 TEXT, telefone2 TEXT, unidades TEXT,
+                ativo INTEGER NOT NULL DEFAULT 1, rev INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cadastro_pf (
+                id TEXT PRIMARY KEY, id_pf_origem TEXT, nome TEXT NOT NULL, tipo TEXT,
+                endereco TEXT, telefone1 TEXT, telefone2 TEXT, ativo INTEGER NOT NULL DEFAULT 1,
+                rev INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cadastro_vinculo (
+                id TEXT PRIMARY KEY, id_contato_origem TEXT, pj_id TEXT NOT NULL, pf_id TEXT NOT NULL,
+                tipo_contato TEXT, ativo INTEGER NOT NULL DEFAULT 1, rev INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cadastro_conflitos (
+                tipo TEXT NOT NULL, entidade_id TEXT NOT NULL, remoto TEXT NOT NULL, motivo TEXT NOT NULL,
+                PRIMARY KEY(tipo, entidade_id)
+            );
+            CREATE TABLE IF NOT EXISTS cadastro_outbox (
+                op_id TEXT PRIMARY KEY, tipo TEXT NOT NULL, entidade_id TEXT NOT NULL,
+                rev_base INTEGER NOT NULL, dados TEXT NOT NULL, criado_em TEXT NOT NULL, enviado_em TEXT
+            );
         `);
+        for (const [column, definition] of [['pj_id', 'TEXT'], ['endereco_proprio', 'INTEGER DEFAULT 0']]) {
+            if (!this._tableColumns('clientes').includes(column)) this.db.run(`ALTER TABLE clientes ADD COLUMN ${column} ${definition}`);
+        }
+        for (const table of ['cadastro_pj', 'cadastro_pf', 'cadastro_vinculo']) {
+            if (!this._tableColumns(table).includes('rev')) this.db.run(`ALTER TABLE ${table} ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`);
+        }
+        for (const table of ['cadastro_pj', 'cadastro_pf']) {
+            for (const column of ['logradouro', 'numero', 'complemento', 'cep']) {
+                if (!this._tableColumns(table).includes(column)) this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+            }
+        }
         this.save();
     }
 
     save() {
+        if (this._readOnly) throw new Error('O banco está em modo somente leitura.');
+        if (this._inactive) throw new Error('Recarregue a página para acessar o banco local.');
         if (this._resetting) return;
         const data = this.db.export();
         if (this._idb) {
@@ -423,24 +587,51 @@ class AppDatabase {
         localStorage.setItem(DB_KEY, JSON.stringify(array));
     }
 
+    _showSaveError() {
+        if (this._saveErrorNotice || typeof document === 'undefined') return;
+        const notice = document.createElement('section');
+        notice.setAttribute('role', 'alert');
+        Object.assign(notice.style, {
+            position: 'fixed', bottom: '1rem', right: '1rem', zIndex: '2147483647',
+            maxWidth: '24rem', padding: '1rem', border: '1px solid #b44230',
+            background: '#fff', color: '#222', font: '1rem system-ui'
+        });
+        const text = document.createElement('p');
+        text.textContent = 'O navegador não conseguiu gravar os dados. Tente salvar novamente ou baixe um backup desta aba antes de fechá-la.';
+        const backup = document.createElement('button');
+        backup.textContent = 'Baixar backup';
+        backup.addEventListener('click', () => this.downloadDatabase());
+        const retry = document.createElement('button');
+        retry.textContent = 'Tentar salvar novamente';
+        retry.addEventListener('click', () => {
+            retry.disabled = true;
+            this.flush({ exigirPersistencia: true }).catch(() => { retry.disabled = false; });
+        });
+        notice.append(text, backup, retry);
+        document.body.append(notice);
+        this._saveErrorNotice = notice;
+    }
+
     // Grava sempre o retrato mais recente; saves feitos durante uma gravação
     // em andamento são coalescidos na próxima volta do laço.
     _writeToIndexedDb() {
         if (this._writing) return this._writing;
         this._writing = (async () => {
+            let bytes;
             try {
                 while (this._pendingBytes) {
-                    const bytes = this._pendingBytes;
+                    bytes = this._pendingBytes;
                     this._pendingBytes = null;
                     await idbRun(this._idb, 'readwrite', store => store.put(bytes, DB_KEY));
+                    this._lastWriteError = null;
                 }
+                this._saveErrorNotice?.remove();
+                this._saveErrorNotice = null;
             } catch (error) {
+                this._pendingBytes ??= bytes;
+                this._lastWriteError = error;
                 console.error('Falha ao gravar o banco local no IndexedDB.', error);
-                if (!this._saveErrorNotified && typeof alert === 'function') {
-                    this._saveErrorNotified = true;
-                    alert('Não foi possível salvar os dados locais neste dispositivo. '
-                        + 'Faça um backup pela tela Admin antes de fechar o app.');
-                }
+                this._showSaveError();
             } finally {
                 this._writing = null;
             }
@@ -453,32 +644,67 @@ class AppDatabase {
     }
 
     // Resolve quando o último save() já estiver gravado no disco.
-    async flush() {
+    async flush({ exigirPersistencia = false } = {}) {
+        if (this._inactive) throw new Error('Recarregue a página para acessar o banco local.');
+        if (this._pendingBytes && !this._writing) this._writeToIndexedDb();
         while (this._writing) await this._writing;
+        if (exigirPersistencia && this._lastWriteError) throw this._lastWriteError;
     }
 
     // Apaga o banco local (Admin > Resetar). Depois disso nenhum save() grava
     // mais nada até a página ser recarregada.
     async resetStorage() {
+        if (this._readOnly) throw new Error('O banco está em modo somente leitura.');
+        if (this._inactive) throw new Error('Recarregue a página para acessar o banco local.');
         this._resetting = true;
         this._pendingBytes = null;
         await this.flush();
         if (this._idb) await idbRun(this._idb, 'readwrite', store => store.delete(DB_KEY));
+        this._pendingBytes = null;
         localStorage.removeItem(DB_KEY);
+        localStorage.removeItem('app3_cadastro_rev');
         localStorage.removeItem('app3_last_drive_sync');
         localStorage.removeItem('app3_last_roteiros_csv_drive_sync');
     }
 
-    _persistAtomic(action) {
+    // Descarta a mutação em memória (e qualquer gravação pendente dela) voltando
+    // ao retrato anterior, depois propaga o erro.
+    _restoreSnapshot(before, error) {
+        this.db.close();
+        this.db = new this.SQL.Database(before);
+        this._pendingBytes = null;
+        this._lastWriteError = null;
+        this._saveErrorNotice?.remove();
+        this._saveErrorNotice = null;
+        throw error;
+    }
+
+    // Atômico em memória: aplica a mutação e enfileira a gravação; desfaz apenas
+    // se a própria mutação (ou um save síncrono, como no localStorage) falhar. A
+    // durabilidade fica a cargo de um flush explícito ou da saída da página.
+    _mutate(action) {
         const before = this.db.export();
         try {
             const result = action();
             this.save();
             return result;
         } catch (error) {
-            this.db.close();
-            this.db = new this.SQL.Database(before);
-            throw error;
+            this._restoreSnapshot(before, error);
+        }
+    }
+
+    // Atômico durável: além da mutação em memória, exige a confirmação da
+    // gravação (inclusive a escrita assíncrona no IndexedDB) e desfaz tudo se a
+    // persistência falhar. Por depender dessa confirmação, é assíncrono.
+    async _persistAtomic(action) {
+        const before = this.db.export();
+        try {
+            const result = action();
+            this.save();
+            await this.flush({ exigirPersistencia: true });
+            return result;
+        } catch (error) {
+            this._restoreSnapshot(before, error);
         }
     }
 
@@ -497,6 +723,153 @@ class AppDatabase {
     }
 
     // --- Clientes ---
+    salvarEntidadeCadastro(tipo, dados = {}) {
+        dados = { ...dados,
+            id_pj_origem: dados.id_pj_origem ?? dados.idPJ,
+            id_pf_origem: dados.id_pf_origem ?? dados.idPF,
+            id_contato_origem: dados.id_contato_origem ?? dados.idContato,
+            tipo_contato: dados.tipo_contato ?? dados.TipoContato };
+        const tabelas = { pj: ['cadastro_pj', 'pj'], pf: ['cadastro_pf', 'pf'], vinculo: ['cadastro_vinculo', 'vinculo'] };
+        if (!tabelas[tipo]) throw new Error(`Tipo de cadastro inválido: ${tipo}`);
+        const [table, prefix] = tabelas[tipo];
+        const agora = new Date().toISOString();
+        const id = String(dados.id || newUuid());
+        const fields = tipo === 'pj'
+            ? ['id','id_pj_origem','id_unico2','nome','tipo','endereco','logradouro','numero','complemento','cep','telefone1','telefone2','unidades','ativo','criado_em','atualizado_em']
+            : tipo === 'pf'
+                ? ['id','id_pf_origem','nome','tipo','endereco','logradouro','numero','complemento','cep','telefone1','telefone2','ativo','criado_em','atualizado_em']
+                : ['id','id_contato_origem','pj_id','pf_id','tipo_contato','ativo','criado_em','atualizado_em'];
+        const existing = this._queryRows(`SELECT * FROM ${table} WHERE id = ?`, [id])[0] || {};
+        if (dados.ativo === false && existing.ativo) {
+            const deps = tipo === 'pj' ? this._queryRows('SELECT id_rota AS id, \'ponto\' AS tipo FROM clientes WHERE pj_id = ? AND ativo = 1 UNION ALL SELECT id, \'vinculo\' FROM cadastro_vinculo WHERE pj_id = ? AND ativo = 1', [id, id]) :
+                tipo === 'pf' ? this._queryRows('SELECT id, \'vinculo\' AS tipo FROM cadastro_vinculo WHERE pf_id = ? AND ativo = 1', [id]) : [];
+            if (deps.length) { const error = new Error('Entidade possui dependências ativas.'); error.code = 'CADASTRO_DEPENDENCIAS_ATIVAS'; error.dependencias = deps; throw error; }
+        }
+        if (tipo === 'vinculo') { dados.pj_id = dados.pj_id ?? existing.pj_id; dados.pf_id = dados.pf_id ?? existing.pf_id; }
+        const values = fields.map(field => field === 'id' ? id : field === 'criado_em' ? (dados.criado_em || existing.criado_em || agora) : field === 'atualizado_em' ? agora :
+            field === 'ativo' ? (dados.ativo === undefined ? (existing.ativo ?? 1) : (dados.ativo === false ? 0 : 1)) : (dados[field] ?? existing[field] ?? ''));
+        return this._mutate(() => {
+            if (tipo === 'vinculo') {
+                const refs = this._queryRows('SELECT id, ativo FROM cadastro_pj WHERE id = ? UNION ALL SELECT id, ativo FROM cadastro_pf WHERE id = ?', [dados.pj_id, dados.pf_id]);
+                if (refs.length !== 2 || refs.some(row => Number(row.ativo) !== 1)) throw new Error('Vínculo exige PJ e PF ativas existentes.');
+            }
+            const rev = Number(existing.rev || 0);
+            const quoted = fields.join(', '), marks = fields.map(() => '?').join(', ');
+            this.db.run(`INSERT INTO ${table} (${quoted}) VALUES (${marks}) ON CONFLICT(id) DO UPDATE SET ${fields.filter(f => !['id','criado_em'].includes(f)).map(f => `${f}=excluded.${f}`).join(', ')}`, values);
+            this.db.run(`UPDATE ${table} SET rev = rev + 1 WHERE id = ?`, [id]);
+            const snapshot = this._queryRows(`SELECT * FROM ${table} WHERE id = ?`, [id])[0];
+            this.db.run('INSERT INTO cadastro_outbox (op_id,tipo,entidade_id,rev_base,dados,criado_em) VALUES (?,?,?,?,?,?)', [newUuid(), prefix, id, rev, JSON.stringify(snapshot), agora]);
+            return snapshot;
+        });
+    }
+
+    listarEntidadesCadastro(tipo, filtro = {}) {
+        const table = { pj: 'cadastro_pj', pf: 'cadastro_pf', vinculo: 'cadastro_vinculo' }[tipo];
+        if (!table) throw new Error(`Tipo de cadastro inválido: ${tipo}`);
+        const where = filtro.incluirRetirados ? '' : ' WHERE ativo = 1';
+        const rows = this._queryRows(`SELECT * FROM ${table}${where} ORDER BY ${tipo === 'vinculo' ? 'id' : 'nome COLLATE NOCASE, id'}`);
+        if (!filtro || !filtro.busca) return rows;
+        const busca = String(filtro.busca).toLocaleLowerCase();
+        return rows.filter(row => Object.values(row).some(value => String(value ?? '').toLocaleLowerCase().includes(busca)));
+    }
+
+    listarOperacoesCadastroPendentes() {
+        return this._queryRows('SELECT op_id AS opId, tipo, entidade_id AS id, rev_base AS revBase, dados, criado_em AS criadoEm FROM cadastro_outbox WHERE enviado_em IS NULL ORDER BY rowid').map(row => ({ ...row, dados: JSON.parse(row.dados) }));
+    }
+
+    listarConflitosCadastro() {
+        return this._queryRows('SELECT tipo, entidade_id AS id, remoto, motivo FROM cadastro_conflitos').map(row => ({
+            ...row, remoto: JSON.parse(row.remoto),
+            local: this._queryRows('SELECT * FROM cadastro_' + row.tipo + ' WHERE id = ?', [row.id])[0]
+        }));
+    }
+
+    _gravarCadastroCompartilhado(tipo, registro, colunas) {
+        const fields = colunas.filter(field => Object.hasOwn(registro, field));
+        const marks = fields.map(() => '?').join(',');
+        this.db.run(`INSERT OR REPLACE INTO cadastro_${tipo} (${fields.join(',')}) VALUES (${marks})`,
+            fields.map(field => registro[field]));
+    }
+
+    aplicarRespostaClientes(resposta, enviadas) {
+        const porId = new Map(enviadas.map(op => [op.opId, op]));
+        const resultados = [...resposta.aceitas, ...resposta.conflitos.map(r => r.opId), ...resposta.invalidas.map(r => r.opId)];
+        if (new Set(resultados).size !== enviadas.length || resultados.length !== enviadas.length ||
+            resultados.some(id => !porId.has(id))) throw new Error('Resposta incompleta para o lote de clientes.');
+        const canonicos = new Map();
+        for (const [tipo,grupo] of [['pj','pjs'],['pf','pfs'],['vinculo','vinculos']]) {
+            for (const r of resposta[grupo]) canonicos.set(tipo + '/' + r.id,r.rev);
+        }
+        for (const id of resposta.aceitas) {
+            const op = porId.get(id);
+            const rev = canonicos.get(op.tipo + '/' + op.id);
+            if (!Number.isSafeInteger(rev) || rev <= op.revBase) throw new Error('Recibo sem registro na revisão confirmada.');
+        }
+        this._mutate(() => {
+            this.db.run('BEGIN');
+            for (const id of resposta.aceitas) this.db.run('DELETE FROM cadastro_outbox WHERE op_id=?',[id]);
+            for (const falha of [...resposta.invalidas,...resposta.conflitos]) {
+                const op = porId.get(falha.opId);
+                this.db.run('INSERT OR IGNORE INTO cadastro_conflitos VALUES (?,?,?,?)',
+                    [op.tipo,op.id,JSON.stringify(falha.remoto ?? null),falha.motivo || 'Revisão divergente']);
+            }
+            const pendentes = new Set(this._queryRows('SELECT DISTINCT tipo,entidade_id FROM cadastro_outbox')
+                .map(r => r.tipo + '/' + r.entidade_id));
+            const conflitos = new Set(this._queryRows('SELECT tipo,entidade_id FROM cadastro_conflitos')
+                .map(r => r.tipo + '/' + r.entidade_id));
+            for (const [tipo,grupo] of [['pj','pjs'],['pf','pfs'],['vinculo','vinculos']]) {
+                const colunas = this._tableColumns('cadastro_' + tipo);
+                for (const r of resposta[grupo]) {
+                    if (!r || typeof r.id !== 'string' || !r.id || !Number.isSafeInteger(r.rev) || r.rev < 0 ||
+                        ![0,1].includes(r.ativo)) throw new Error('Registro de cliente inválido.');
+                    const chave = tipo + '/' + r.id;
+                    if (conflitos.has(chave)) this.db.run('UPDATE cadastro_conflitos SET remoto=? WHERE tipo=? AND entidade_id=?',[JSON.stringify(r),tipo,r.id]);
+                    if (!pendentes.has(chave)) this._gravarCadastroCompartilhado(tipo,r,colunas);
+                }
+            }
+            this.db.run('COMMIT');
+        });
+    }
+
+    resolverConflitoCadastro(tipo,id,decisao) {
+        const conflito = this.listarConflitosCadastro().find(r => r.tipo === tipo && r.id === id);
+        if (!conflito || !['local','remoto'].includes(decisao)) throw new Error('Decisão de conflito inválida.');
+        return this._mutate(() => {
+            this.db.run('BEGIN');
+            this.db.run('DELETE FROM cadastro_outbox WHERE tipo=? AND entidade_id=?',[tipo,id]);
+            this.db.run('DELETE FROM cadastro_conflitos WHERE tipo=? AND entidade_id=?',[tipo,id]);
+            const colunas = this._tableColumns('cadastro_' + tipo);
+            if (decisao === 'local') {
+                const revBase = conflito.remoto?.rev || 0;
+                const dados = {...conflito.local, rev:revBase + 1, atualizado_em:new Date().toISOString()};
+                this._gravarCadastroCompartilhado(tipo,dados,colunas);
+                this.db.run('INSERT INTO cadastro_outbox(op_id,tipo,entidade_id,rev_base,dados,criado_em) VALUES (?,?,?,?,?,?)',
+                    [newUuid(),tipo,id,revBase,JSON.stringify(dados),dados.atualizado_em]);
+            } else if (conflito.remoto) {
+                this._gravarCadastroCompartilhado(tipo,conflito.remoto,colunas);
+            } else this.db.run('DELETE FROM cadastro_' + tipo + ' WHERE id=?',[id]);
+            this.db.run('COMMIT');
+        });
+    }
+
+    retirarEntidadeCadastro(tipo, id) {
+        const table = { pj: 'cadastro_pj', pf: 'cadastro_pf', vinculo: 'cadastro_vinculo' }[tipo];
+        if (!table) throw new Error(`Tipo de cadastro inválido: ${tipo}`);
+        if (!this._queryRows(`SELECT id FROM ${table} WHERE id = ?`, [id]).length) throw new Error('Entidade não encontrada.');
+        const dependencias = tipo === 'pj'
+            ? this._queryRows("SELECT id_rota AS id, 'ponto' AS tipo FROM clientes WHERE pj_id = ? AND ativo = 1", [id])
+                .concat(this._queryRows('SELECT id FROM cadastro_vinculo WHERE pj_id = ? AND ativo = 1', [id]).map(row => ({ ...row, tipo: 'vinculo' })))
+            : tipo === 'pf' ? this._queryRows("SELECT id, 'vinculo' AS tipo FROM cadastro_vinculo WHERE pf_id = ? AND ativo = 1", [id]) : [];
+        if (dependencias.length) { const error = new Error('Entidade possui dependências ativas.'); error.code = 'CADASTRO_DEPENDENCIAS_ATIVAS'; error.dependencias = dependencias; throw error; }
+        return this._mutate(() => {
+            const agora = new Date().toISOString();
+            this.db.run(`UPDATE ${table} SET ativo = 0, rev = rev + 1, atualizado_em = ? WHERE id = ?`, [agora, id]);
+            const snapshot = this._queryRows(`SELECT * FROM ${table} WHERE id = ?`, [id])[0];
+            this.db.run('INSERT INTO cadastro_outbox (op_id,tipo,entidade_id,rev_base,dados,criado_em) VALUES (?,?,?,?,?,?)', [newUuid(), tipo, id, Number(snapshot.rev) - 1, JSON.stringify(snapshot), agora]);
+            return snapshot;
+        });
+    }
+
     // Se a planilha nao trouxer logradouro (ela nunca traz — só o CSV legado do
     // Access tem essa coluna), cai para o valor já salvo e, na falta dele, para
     // o backfill legado persistido em logradouro_legado. Isso torna o backfill
@@ -507,10 +880,11 @@ class AppDatabase {
             throw new Error(`ID Rota inválido: "${String(cliente.idRota ?? '').slice(0, 40)}". Use só letras, números, ponto, hífen ou sublinhado (até 64).`);
         }
         cliente = { ...cliente, idRota: String(cliente.idRota).trim() };
-        const anterior = this.getClienteByIdRota(cliente.idRota);
+        const anterior = this.getClienteByIdRota(cliente.idRota, { resolverCadastro: false });
+        const manterEndereco = anterior?.endereco_proprio && cliente.endereco_proprio === undefined;
         this.db.run(`
-            INSERT INTO clientes (id_rota, id_cliente, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiro_id, ordem, ativo)
-            VALUES (?, ?, ?, COALESCE(NULLIF(?, ''), (SELECT logradouro FROM logradouro_legado WHERE id_rota = ?)), ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO clientes (id_rota, id_cliente, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiro_id, ordem, ativo, pj_id, endereco_proprio)
+            VALUES (?, ?, ?, COALESCE(NULLIF(?, ''), (SELECT logradouro FROM logradouro_legado WHERE id_rota = ?)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id_rota) DO UPDATE SET
                 id_cliente = COALESCE(NULLIF(excluded.id_cliente, ''), id_cliente),
                 cliente = excluded.cliente,
@@ -522,21 +896,22 @@ class AppDatabase {
                 telefone2 = excluded.telefone2,
                 roteiro_id = excluded.roteiro_id,
                 ordem = excluded.ordem,
-                ativo = excluded.ativo
+                ativo = excluded.ativo, pj_id = excluded.pj_id, endereco_proprio = excluded.endereco_proprio
         `, [
             cliente.idRota,
             cliente.idCliente || '',
             cliente.Cliente,
-            cliente.logradouro,
+            manterEndereco ? anterior.logradouro : cliente.logradouro,
             cliente.idRota,
-            this._normalizeNumero(cliente.Número),
-            cliente.Complemento || '',
-            cliente.CEP,
+            manterEndereco ? anterior.numero : this._normalizeNumero(cliente.Número),
+            manterEndereco ? anterior.complemento : cliente.Complemento || '',
+            manterEndereco ? anterior.cep : cliente.CEP,
             this._normalizeNumero(cliente.Telefone1),
             this._normalizeNumero(cliente.Telefone2),
             cliente.roteiro_id,
             this._normalizeOrdem(cliente.Ordem),
-            cliente.ativo ? 1 : 0
+            cliente.ativo ? 1 : 0, cliente.pj_id ?? anterior?.pj_id ?? '',
+            (cliente.endereco_proprio ?? anterior?.endereco_proprio) ? 1 : 0
         ]);
         if (origemApp) {
             if (!anterior || Number(anterior.roteiro_id) !== Number(cliente.roteiro_id)) {
@@ -552,76 +927,108 @@ class AppDatabase {
     }
 
     getClientesByRoteiro(roteiroId) {
-        const res = this.db.exec(
+        const pontos = this._queryRows(
             "SELECT * FROM clientes WHERE roteiro_id = ? ORDER BY CAST(REPLACE(TRIM(ordem), ',', '.') AS REAL), id_rota COLLATE NOCASE",
             [roteiroId]
         );
-        if (!res.length) return [];
-        const cols = res[0].columns;
-        return res[0].values.map(v => {
-            const obj = {};
-            cols.forEach((c, i) => obj[c] = v[i]);
-            return obj;
-        });
+        if (!pontos.some(p => p.pj_id)) return pontos;
+        const pjs = new Map(this.listarEntidadesCadastro('pj', { incluirRetirados: true }).map(pj => [pj.id, pj]));
+        return pontos.map(ponto => this._resolverPontoCadastro(ponto, pjs.get(ponto.pj_id)));
     }
 
-    getClienteByIdRota(idRota) {
-        const res = this.db.exec(
+    getClienteByIdRota(idRota, { resolverCadastro = true } = {}) {
+        const ponto = this._queryRows(
             "SELECT c.*, r.nome AS roteiro_nome FROM clientes c JOIN roteiros r ON c.roteiro_id = r.id WHERE c.id_rota = ?",
             [idRota]
-        );
-        if (!res.length) return null;
-        const obj = {};
-        res[0].columns.forEach((column, index) => {
-            obj[column] = res[0].values[0][index];
-        });
-        return obj;
+        )[0];
+        if (!ponto) return null;
+        if (!resolverCadastro || !ponto.pj_id) return ponto;
+        const pj = this._queryRows('SELECT nome, endereco, logradouro, numero, complemento, cep FROM cadastro_pj WHERE id = ?', [ponto.pj_id])[0];
+        return this._resolverPontoCadastro(ponto, pj);
+    }
+
+    _resolverPontoCadastro(ponto, pj) {
+        if (!pj) return ponto;
+        ponto.cliente = pj.nome;
+        if (!ponto.endereco_proprio) {
+            ponto.logradouro = pj.logradouro || pj.endereco || '';
+            ponto.numero = pj.numero || '';
+            ponto.complemento = pj.complemento || '';
+            ponto.cep = pj.cep || '';
+        }
+        return ponto;
     }
 
     getContatosWhatsapp(roteiroId) {
-        const roteiro = this.getRoteiros().find(r => r.id === roteiroId);
-        const roteiroNome = roteiro ? roteiro.nome : '';
-        const tipoResiduo = roteiro ? roteiro.tipo_residuo : '';
-        const clientes = this.getClientesByRoteiro(roteiroId).filter(c => c.ativo);
-
-        const contatos = [];
-        clientes.forEach(cliente => {
-            this._getWhatsappPhones(cliente).forEach(phone => {
-                contatos.push({
-                    idRota: cliente.id_rota,
-                    slot: phone.slot,
-                    nome: cliente.cliente,
-                    telefoneExibicao: phone.exibicao,
-                    telefoneDigits: phone.digits,
-                    roteiroNome,
-                    tipoResiduo
-                });
-            });
-        });
-        return contatos;
+        return this.getWhatsappContactDirectory(roteiroId).flatMap(parada =>
+            (parada.candidates || parada.phones).map(phone => ({
+                ...phone,
+                idRota: parada.idRota,
+                nome: phone.nome || parada.cliente,
+                telefoneExibicao: phone.exibicao,
+                telefoneDigits: phone.digits,
+                roteiroNome: parada.roteiroNome,
+                tipoResiduo: parada.tipoResiduo
+            }))
+        );
     }
 
-    getWhatsappContactDirectory() {
-        const res = this.db.exec(`
-            SELECT c.id_rota, c.cliente, c.telefone1, c.telefone2,
+    getWhatsappContactDirectory(roteiroId = null) {
+        const paradas = this._queryRows(`
+            SELECT c.id_rota, c.pj_id, c.cliente, c.telefone1, c.telefone2,
                 COALESCE(r.nome, '') AS roteiro_nome,
                 COALESCE(r.tipo_residuo, '') AS tipo_residuo
             FROM clientes c
             LEFT JOIN roteiros r ON r.id = c.roteiro_id
-            WHERE c.ativo = 1
+            WHERE c.ativo = 1 AND (? IS NULL OR c.roteiro_id = ?)
             ORDER BY COALESCE(r.nome, ''),
                 CAST(REPLACE(TRIM(c.ordem), ',', '.') AS REAL), c.id_rota COLLATE NOCASE
-        `);
-        if (!res.length) return [];
-        return res[0].values.map(values => {
-            const cliente = Object.fromEntries(res[0].columns.map((column, index) => [column, values[index]]));
-            return {
-                idRota: String(cliente.id_rota),
-                cliente: cliente.cliente,
-                roteiroNome: cliente.roteiro_nome,
-                tipoResiduo: cliente.tipo_residuo,
-                phones: this._getWhatsappPhones(cliente)
+        `, [roteiroId, roteiroId]);
+        const pjs = new Map();
+        const vinculos = new Map();
+        if (paradas.some(parada => parada.pj_id)) {
+            for (const pj of this._queryRows('SELECT id, nome, telefone1, telefone2 FROM cadastro_pj WHERE ativo = 1')) {
+                pjs.set(pj.id, pj);
+            }
+            for (const contato of this._queryRows(`
+                SELECT v.pj_id, v.id AS vinculo_id, v.tipo_contato, p.id AS pf_id,
+                       p.nome, p.telefone1, p.telefone2
+                FROM cadastro_vinculo v
+                JOIN cadastro_pf p ON p.id = v.pf_id AND p.ativo = 1
+                WHERE v.ativo = 1
+                ORDER BY p.nome COLLATE NOCASE, v.id
+            `)) {
+                if (!vinculos.has(contato.pj_id)) vinculos.set(contato.pj_id, []);
+                vinculos.get(contato.pj_id).push(contato);
+            }
+        }
+        return paradas.map(parada => {
+            const pj = pjs.get(parada.pj_id);
+            const contexto = {
+                idRota: String(parada.id_rota),
+                cliente: pj?.nome || parada.cliente,
+                roteiroNome: parada.roteiro_nome,
+                tipoResiduo: parada.tipo_residuo
             };
+            if (!parada.pj_id) return { ...contexto, phones: this._getWhatsappPhones(parada) };
+            const candidates = [];
+            if (pj) {
+                const add = (source, identity) => {
+                    const phones = this._getWhatsappPhones(source);
+                    if (identity.pfId && !phones.length) {
+                        phones.push({ slot: null, exibicao: source.telefone1 || source.telefone2 || '', digits: '' });
+                    }
+                    for (const phone of phones) {
+                        const candidateId = JSON.stringify([pj.id, identity.pfId || null, identity.vinculoId || null, phone.slot, phone.digits]);
+                        candidates.push({ ...phone, ...identity, candidateId, pjId: pj.id, pjNome: pj.nome });
+                    }
+                };
+                for (const pf of vinculos.get(pj.id) || []) {
+                    add(pf, { pfId: pf.pf_id, vinculoId: pf.vinculo_id, nome: pf.nome, papel: pf.tipo_contato });
+                }
+                add(pj, { nome: 'Telefone da PJ' });
+            }
+            return { ...contexto, pjId: parada.pj_id, candidates, phones: candidates.filter(phone => phone.digits) };
         });
     }
 
@@ -691,7 +1098,7 @@ class AppDatabase {
                     'UPDATE clientes SET ordem = ?, editado_em = ? WHERE id_rota = ? AND roteiro_id = ?',
                     [ordem, alteredAt, cliente.id_rota, roteiroId]
                 );
-                // Pontos criados no app (ids "APP-n") não existem no Access.
+                // Pontos criados no app (prefixo "APP-") não existem no Access.
                 if (!/^\d+$/.test(String(cliente.id_rota))) return;
                 this.db.run(`
                     INSERT INTO roteiro_change_outbox
@@ -734,12 +1141,22 @@ class AppDatabase {
     }
 
     getCadastroRev() {
-        const rev = Number(localStorage.getItem('app3_cadastro_rev'));
-        return Number.isFinite(rev) && rev > 0 ? rev : 0;
+        return this.db.exec('SELECT revisao FROM cadastro_sync_cursor WHERE id = 1')[0]?.values[0][0] || 0;
     }
 
-    setCadastroRev(rev) {
-        localStorage.setItem('app3_cadastro_rev', String(Math.max(0, Number(rev) || 0)));
+    aplicarLoteCadastroSincronizado({ confirmados, roteiros, result }) {
+        const revisao = result.hasMore ? result.cursor : result.rev;
+        if (!Number.isSafeInteger(revisao) || revisao < 0) throw new Error('Revisão de cadastro inválida.');
+        return this._mutate(() => {
+            this.db.run('BEGIN');
+            this._marcarCadastroEnviado({ pontos: confirmados, roteiros });
+            const conflitos = this._aplicarCadastroRemoto(result.conflitos, true);
+            const recebidos = this._aplicarCadastroRemoto(result, false);
+            if (Array.isArray(result.canonicos)) this._aplicarCadastroRemoto({ pontos: result.canonicos }, false);
+            this.db.run('INSERT OR REPLACE INTO cadastro_sync_cursor (id, revisao) VALUES (1, ?)', [revisao]);
+            this.db.run('COMMIT');
+            return { conflitos, recebidos };
+        });
     }
 
     _roteiroChave(roteiroId) {
@@ -761,25 +1178,32 @@ class AppDatabase {
     }
 
     // Registros que mudaram neste aparelho e ainda não foram confirmados pelo GAS.
-    getCadastroPendente({ maxPontos = 200, maxRoteiros = 100 } = {}) {
+    getCadastroPendente({ maxPontos = 200, maxRoteiros = 100, somentePjsConfirmadas = false, ignorarPontos = [] } = {}) {
         const origem = this.getDeviceId();
+        const idsIgnorados = JSON.stringify([...ignorarPontos]);
         const editados = this._queryRows(`
             SELECT c.id_rota, c.cliente, c.logradouro, c.numero, c.complemento, c.cep, c.telefone1,
-                   c.telefone2, c.ordem, c.ativo, c.editado_em, COALESCE(r.chave, r.nome) AS roteiro
+                   c.telefone2, c.ordem, c.ativo, c.editado_em, c.pj_id, c.endereco_proprio, COALESCE(r.chave, r.nome) AS roteiro
             FROM clientes c JOIN roteiros r ON r.id = c.roteiro_id
             WHERE c.editado_em IS NOT NULL AND (c.enviado_em IS NULL OR c.enviado_em < c.editado_em)
-            ORDER BY c.editado_em, c.id_rota LIMIT ?`, [maxPontos]);
+            AND c.id_rota NOT IN (SELECT value FROM json_each(?))
+            AND (? = 0 OR c.ativo = 0 OR COALESCE(c.pj_id, '') = '' OR NOT EXISTS (
+                SELECT 1 FROM cadastro_outbox o WHERE o.tipo = 'pj' AND o.entidade_id = c.pj_id AND o.enviado_em IS NULL
+            ))
+            ORDER BY c.editado_em, c.id_rota LIMIT ?`, [idsIgnorados, Number(somentePjsConfirmadas), maxPontos]);
         const pontos = editados.map(row => ({
             id_rota: String(row.id_rota), cliente: row.cliente || '', logradouro: row.logradouro || '',
             numero: row.numero || '', complemento: row.complemento || '', cep: row.cep || '',
             telefone1: row.telefone1 || '', telefone2: row.telefone2 || '', roteiro: row.roteiro,
             ordem: this._normalizeOrdem(row.ordem), ativo: row.ativo ? 1 : 0, excluido: 0,
-            editado_em: row.editado_em, origem, inclusao: this.getInclusaoAtual(row.id_rota)
+            editado_em: row.editado_em, origem, inclusao: this.getInclusaoAtual(row.id_rota),
+            ...(row.pj_id ? { pj_id: row.pj_id, endereco_proprio: row.endereco_proprio ? 1 : 0 } : {})
         }));
         this._queryRows(`
             SELECT id_rota, excluido_em FROM cliente_excluido
-            WHERE enviado_em IS NULL OR enviado_em < excluido_em
-            ORDER BY excluido_em LIMIT ?`, [Math.max(0, maxPontos - pontos.length)]
+            WHERE (enviado_em IS NULL OR enviado_em < excluido_em)
+            AND id_rota NOT IN (SELECT value FROM json_each(?))
+            ORDER BY excluido_em LIMIT ?`, [idsIgnorados, Math.max(0, maxPontos - pontos.length)]
         ).forEach(row => pontos.push({
             id_rota: String(row.id_rota), cliente: '', roteiro: '', excluido: 1,
             editado_em: row.excluido_em, origem
@@ -805,7 +1229,7 @@ class AppDatabase {
 
     // Marca como enviado o horário exato que foi ao GAS: se o registro foi
     // editado de novo durante o envio, continua pendente.
-    marcarCadastroEnviado({ pontos = [], roteiros = [] }) {
+    _marcarCadastroEnviado({ pontos = [], roteiros = [] }) {
         pontos.forEach(p => {
             if (p.excluido) {
                 this.db.run('UPDATE cliente_excluido SET enviado_em = ? WHERE id_rota = ? AND excluido_em <= ?',
@@ -817,18 +1241,15 @@ class AppDatabase {
         roteiros.forEach(r => {
             this.db.run('UPDATE roteiros SET enviado_em = ? WHERE COALESCE(chave, nome) = ?', [r.editado_em, r.chave]);
         });
-        this.save();
     }
 
     // Aplica registros vindos do GAS. Sem `forcar`, uma edição local mais nova
     // que a remota é mantida (ela será enviada na próxima rodada); com `forcar`
     // (conflitos que o GAS decidiu a favor do servidor) a versão remota vale.
-    aplicarCadastroRemoto({ pontos = [], roteiros = [] }, { forcar = false } = {}) {
+    _aplicarCadastroRemoto({ pontos = [], roteiros = [] }, forcar) {
         const resumo = { roteiros: 0, pontos: 0, excluidos: 0, ignorados: 0, avisos: [] };
-        this._persistAtomic(() => {
-            roteiros.forEach(r => this._aplicarRoteiroRemoto(r, forcar, resumo));
-            pontos.forEach(p => this._aplicarPontoRemoto(p, forcar, resumo));
-        });
+        roteiros.forEach(r => this._aplicarRoteiroRemoto(r, forcar, resumo));
+        pontos.forEach(p => this._aplicarPontoRemoto(p, forcar, resumo));
         return resumo;
     }
 
@@ -874,10 +1295,12 @@ class AppDatabase {
     _aplicarPontoRemoto(remoto, forcar, resumo) {
         const idRota = String(remoto.id_rota ?? '').trim();
         if (!idRotaValido(idRota)) { resumo.ignorados++; return; }
-        const local = this._queryRows('SELECT editado_em, roteiro_id FROM clientes WHERE id_rota = ?', [idRota])[0];
-        const lapide = this._queryRows('SELECT excluido_em FROM cliente_excluido WHERE id_rota = ?', [idRota])[0];
+        const local = this._queryRows('SELECT editado_em, enviado_em, roteiro_id, pj_id, endereco_proprio, logradouro, numero, complemento, cep FROM clientes WHERE id_rota = ?', [idRota])[0];
+        const lapide = this._queryRows('SELECT excluido_em, enviado_em FROM cliente_excluido WHERE id_rota = ?', [idRota])[0];
         const tempoLocal = [local?.editado_em, lapide?.excluido_em].filter(Boolean).sort().pop();
-        if (!forcar && tempoLocal && tempoLocal > remoto.editado_em) { resumo.ignorados++; return; }
+        const pendente = (local?.editado_em && (!local.enviado_em || local.enviado_em < local.editado_em)) ||
+            (lapide && (!lapide.enviado_em || lapide.enviado_em < lapide.excluido_em));
+        if (pendente || (!forcar && tempoLocal && tempoLocal > remoto.editado_em)) { resumo.ignorados++; return; }
 
         if (remoto.excluido) {
             const coletas = Number(this.db.exec('SELECT COUNT(*) FROM coletas WHERE id_rota = ?', [idRota])[0].values[0][0]);
@@ -899,18 +1322,21 @@ class AppDatabase {
             this.db.run('INSERT INTO roteiros (nome, tipo_residuo, chave) VALUES (?, ?, ?)', [remoto.roteiro, '', remoto.roteiro]);
             roteiroId = Number(this.db.exec('SELECT id FROM roteiros WHERE nome = ?', [remoto.roteiro])[0].values[0][0]);
         }
+        const endereco = remoto.endereco_proprio === undefined && local?.endereco_proprio ? local : remoto;
         this.db.run(`
             INSERT INTO clientes (id_rota, cliente, logradouro, numero, complemento, cep, telefone1, telefone2,
-                                  roteiro_id, ordem, ativo, editado_em, enviado_em)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  roteiro_id, ordem, ativo, editado_em, enviado_em, pj_id, endereco_proprio)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id_rota) DO UPDATE SET
                 cliente = excluded.cliente, logradouro = excluded.logradouro, numero = excluded.numero,
                 complemento = excluded.complemento, cep = excluded.cep, telefone1 = excluded.telefone1,
                 telefone2 = excluded.telefone2, roteiro_id = excluded.roteiro_id, ordem = excluded.ordem,
-                ativo = excluded.ativo, editado_em = excluded.editado_em, enviado_em = excluded.enviado_em
-        `, [idRota, remoto.cliente, remoto.logradouro || '', remoto.numero || '', remoto.complemento || '',
-            remoto.cep || '', remoto.telefone1 || '', remoto.telefone2 || '', roteiroId,
-            this._normalizeOrdem(remoto.ordem), remoto.ativo ? 1 : 0, remoto.editado_em, remoto.editado_em]);
+                ativo = excluded.ativo, editado_em = excluded.editado_em, enviado_em = excluded.enviado_em,
+                pj_id = excluded.pj_id, endereco_proprio = excluded.endereco_proprio
+        `, [idRota, remoto.cliente, endereco.logradouro || '', endereco.numero || '', endereco.complemento || '',
+            endereco.cep || '', remoto.telefone1 || '', remoto.telefone2 || '', roteiroId,
+            this._normalizeOrdem(remoto.ordem), remoto.ativo ? 1 : 0, remoto.editado_em, remoto.editado_em,
+            remoto.pj_id ?? local?.pj_id ?? '', (remoto.endereco_proprio ?? local?.endereco_proprio) ? 1 : 0]);
         this.db.run('DELETE FROM cliente_excluido WHERE id_rota = ?', [idRota]);
         if (remoto.inclusao) this._guardarInclusao(remoto.inclusao);
         resumo.pontos++;
@@ -965,7 +1391,7 @@ class AppDatabase {
             throw new Error(`Já existe um roteiro chamado "${novoNome}".`);
         }
         const agora = new Date().toISOString();
-        this._persistAtomic(() => {
+        this._mutate(() => {
             this.db.run('UPDATE roteiros SET nome = ?, tipo_residuo = ?, editado_em = ?, chave = COALESCE(chave, ?) WHERE id = ?',
                 [novoNome, novoTipo, agora, atual.nome, atual.id]);
             if (novoNome !== atual.nome) {
@@ -985,17 +1411,14 @@ class AppDatabase {
         return Math.floor(Number.isFinite(max) ? max : 0) + 1;
     }
 
-    // Pontos criados no app recebem ids "APP-n", que nunca colidem com os ids
-    // numéricos do Access.
     gerarIdRotaApp() {
-        const res = this.db.exec(
-            "SELECT MAX(CAST(SUBSTR(id_rota, 5) AS INTEGER)) FROM clientes WHERE id_rota LIKE 'APP-%'");
-        const max = res.length ? Number(res[0].values[0][0]) : 0;
-        return `APP-${(Number.isFinite(max) ? max : 0) + 1}`;
+        return `APP-${newUuid()}`;
     }
 
-    criarPonto({ idRota, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiroId, ordem, ativo = true }) {
-        const nome = this._requireNome(cliente, 'nome do cliente');
+    criarPonto({ idRota, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiroId, ordem, ativo = true, pj_id, endereco_proprio = false }) {
+        const pj = pj_id ? this._queryRows('SELECT nome, ativo FROM cadastro_pj WHERE id = ?', [pj_id])[0] : null;
+        if (pj_id && (!pj || (ativo && !pj.ativo))) throw new Error('Selecione uma PJ ativa para a parada.');
+        const nome = this._requireNome(cliente || pj?.nome, 'nome do cliente');
         if (!this.getRoteiros().some(r => r.id === Number(roteiroId))) throw new Error('Selecione um roteiro.');
         const id = String(idRota || '').trim() || this.gerarIdRotaApp();
         if (this.getClienteByIdRota(id)) throw new Error(`Já existe um ponto com o ID Rota "${id}".`);
@@ -1004,7 +1427,7 @@ class AppDatabase {
             Complemento: complemento || '', CEP: cep || '', Telefone1: telefone1 || '', Telefone2: telefone2 || '',
             roteiro_id: Number(roteiroId),
             Ordem: ordem === undefined || ordem === '' ? this.proximaOrdemRoteiro(roteiroId) : ordem,
-            ativo
+            ativo, pj_id, endereco_proprio
         }, { origemApp: true });
         return id;
     }
@@ -1019,7 +1442,7 @@ class AppDatabase {
         if (coletas.length && Number(coletas[0].values[0][0]) > 0) {
             throw new Error('Este ponto já tem coletas registradas. Inative-o em vez de excluir.');
         }
-        this._persistAtomic(() => {
+        this._mutate(() => {
             this.db.run('DELETE FROM roteiro_change_outbox WHERE id_rota = ? AND sent_at IS NULL', [id]);
             this.db.run('DELETE FROM clientes WHERE id_rota = ?', [id]);
             this.db.run('INSERT OR REPLACE INTO cliente_excluido (id_rota, excluido_em) VALUES (?, ?)',
@@ -1461,7 +1884,12 @@ class AppDatabase {
     }
 
     _readWhatsappCampaignItem(row) {
+        const phones = JSON.parse(row.phones_snapshot);
+        const occurrenceIds = phones[0]?.occurrenceIds;
+        const duplicateOf = phones[0]?.duplicateOf;
         return {
+            ...(occurrenceIds ? { occurrenceIds } : {}),
+            ...(duplicateOf ? { duplicateOf } : {}),
             itemId: row.item_id,
             occurrenceId: row.occurrence_id,
             idRota: row.id_rota,
@@ -1470,7 +1898,7 @@ class AppDatabase {
             coletaData: row.coleta_data,
             intercorrencia: row.intercorrencia_snapshot,
             message: row.message_snapshot,
-            phones: JSON.parse(row.phones_snapshot),
+            phones,
             status: row.status,
             phoneSlot: row.phone_slot,
             phone: row.phone_snapshot,
@@ -1538,12 +1966,26 @@ class AppDatabase {
                 return {
                     slot: phone.slot,
                     exibicao: String(phone.exibicao ?? ''),
-                    digits: String(phone.digits).trim()
+                    digits: String(phone.digits).trim(),
+                    ...(Array.isArray(phone.recipients) && phone.recipients.length ? {
+                        recipients: phone.recipients.map(recipient => ({
+                            pjId: String(recipient.pjId ?? ''),
+                            pjNome: String(recipient.pjNome ?? ''),
+                            vinculoId: String(recipient.vinculoId ?? ''),
+                            pfId: String(recipient.pfId ?? ''),
+                            nome: String(recipient.nome ?? ''),
+                            papel: String(recipient.papel ?? ''),
+                            slot: recipient.slot,
+                            exibicao: String(recipient.exibicao ?? '')
+                        }))
+                    } : {})
                 };
             });
             return {
                 itemId: this._requireWhatsappId(source.itemId, 'ID do item'),
                 occurrenceId: this._requireWhatsappId(source.occurrenceId, 'ID da ocorrência'),
+                occurrenceIds: Array.isArray(source.occurrenceIds) ? source.occurrenceIds.map(id =>
+                    this._requireWhatsappId(id, 'ID da ocorrência')) : [],
                 idRota: this._requireWhatsappId(source.idRota, 'ID da rota'),
                 cliente: String(source.cliente ?? ''),
                 roteiro: String(source.roteiro ?? ''),
@@ -1559,6 +2001,40 @@ class AppDatabase {
         return { campaignId, messageTemplate, createdAt, items };
     }
 
+    _whatsappDestinationKey(item, digits) {
+        return JSON.stringify([item.idRota, item.message, digits]);
+    }
+
+    _groupWhatsappDestinations(items) {
+        const grouped = new Map();
+        const result = [];
+        for (const item of items) {
+            const phone = item.phones[0];
+            if (!phone?.recipients) {
+                result.push(item);
+                continue;
+            }
+            const key = this._whatsappDestinationKey(item, phone.digits);
+            const occurrenceIds = new Set([item.occurrenceId, ...item.occurrenceIds]);
+            const existing = grouped.get(key);
+            if (!existing) {
+                phone.occurrenceIds = [...occurrenceIds];
+                grouped.set(key, phone);
+                result.push(item);
+                continue;
+            }
+            existing.occurrenceIds = [...new Set([...existing.occurrenceIds, ...occurrenceIds])];
+            for (const recipient of phone.recipients) {
+                if (!existing.recipients.some(current => current.pjId === recipient.pjId &&
+                    current.vinculoId === recipient.vinculoId && current.pfId === recipient.pfId &&
+                    current.slot === recipient.slot && current.nome === recipient.nome)) {
+                    existing.recipients.push(recipient);
+                }
+            }
+        }
+        return result;
+    }
+
     createWhatsappCampaign(input) {
         const campaign = this._normalizeWhatsappCampaignInput(input);
         return this._persistAtomic(() => {
@@ -1568,22 +2044,44 @@ class AppDatabase {
             if (this._queryRows('SELECT campaign_id FROM whatsapp_campaigns WHERE campaign_id = ?', [campaign.campaignId]).length) {
                 throw new Error('ID de campanha já utilizado');
             }
+            const confirmed = new Map();
+            for (const row of this._queryRows("SELECT * FROM whatsapp_campaign_items WHERE status = 'confirmed'")) {
+                const sent = this._readWhatsappCampaignItem(row);
+                const key = this._whatsappDestinationKey(sent, sent.phone);
+                const list = confirmed.get(key) || [];
+                list.push(sent);
+                confirmed.set(key, list);
+            }
+            const items = this._groupWhatsappDestinations(campaign.items).filter(item => {
+                const phone = item.phones[0];
+                if (!phone?.recipients) return true;
+                const sent = confirmed.get(this._whatsappDestinationKey(item, phone.digits)) || [];
+                const earlier = new Set(sent.flatMap(entry => entry.occurrenceIds || [entry.occurrenceId]));
+                const newOccurrences = phone.occurrenceIds.filter(id => !earlier.has(id));
+                if (!newOccurrences.length) return false;
+                if (sent.length) phone.duplicateOf = sent[0].duplicateOf || sent[0].itemId;
+                return true;
+            });
+            if (!items.length) throw new Error('Os números selecionados já têm confirmação para esta mensagem.');
             this.db.run(`
                 INSERT INTO whatsapp_campaigns
                     (campaign_id, message_template, status, created_at)
                 VALUES (?, ?, 'active', ?)
             `, [campaign.campaignId, campaign.messageTemplate, campaign.createdAt]);
-            campaign.items.forEach(item => {
+            items.forEach(item => {
                 this.db.run(`
                     INSERT INTO whatsapp_campaign_items
                         (item_id, campaign_id, occurrence_id, id_rota, cliente_snapshot,
                          roteiro_snapshot, coleta_data, intercorrencia_snapshot,
-                         message_snapshot, phones_snapshot, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                         message_snapshot, phones_snapshot, status, phone_slot, phone_snapshot)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 `, [
                     item.itemId, campaign.campaignId, item.occurrenceId, item.idRota,
                     item.cliente, item.roteiro, item.coletaData, item.intercorrencia,
-                    item.message, JSON.stringify(item.phones)
+                    item.message, JSON.stringify(item.phones),
+                    item.phones[0]?.duplicateOf ? 'confirmed' : 'pending',
+                    item.phones[0]?.duplicateOf ? item.phones[0].slot : null,
+                    item.phones[0]?.duplicateOf ? item.phones[0].digits : null
                 ]);
             });
             return this._readWhatsappCampaign(this._queryRows(
@@ -1654,10 +2152,10 @@ class AppDatabase {
         });
     }
 
-    completeWhatsappCampaign(campaignId, completedAt) {
+    async completeWhatsappCampaign(campaignId, completedAt) {
         const normalizedId = this._requireWhatsappId(campaignId, 'ID da campanha');
         const normalizedCompletedAt = this._requireWhatsappTimestamp(completedAt, 'Data de conclusão');
-        this._persistAtomic(() => {
+        await this._persistAtomic(() => {
             const campaigns = this._queryRows(
                 "SELECT campaign_id FROM whatsapp_campaigns WHERE campaign_id = ? AND status = 'active'",
                 [normalizedId]
@@ -1665,7 +2163,7 @@ class AppDatabase {
             if (!campaigns.length) throw new Error('Campanha ativa não encontrada');
             const pending = this._queryRows(`
                 SELECT item_id FROM whatsapp_campaign_items
-                WHERE campaign_id = ? AND status = 'pending' LIMIT 1
+                WHERE campaign_id = ? AND status IN ('pending', 'opened') LIMIT 1
             `, [normalizedId]);
             if (pending.length) throw new Error('Itens pending impedem concluir a campanha');
             this.db.run(`
@@ -1677,10 +2175,52 @@ class AppDatabase {
     }
 
     getConfirmedWhatsappOccurrenceIds() {
-        return this._queryRows(`
-            SELECT DISTINCT occurrence_id FROM whatsapp_campaign_items
-            WHERE status = 'confirmed' ORDER BY occurrence_id
-        `).map(row => row.occurrence_id);
+        const confirmedLegacy = new Set();
+        const confirmedDestinations = new Set();
+        const selectedDestinations = new Map();
+        for (const row of this._queryRows('SELECT * FROM whatsapp_campaign_items')) {
+            const item = this._readWhatsappCampaignItem(row);
+            const phone = item.phones[0];
+            if (item.status === 'confirmed') {
+                confirmedDestinations.add(this._whatsappDestinationKey(item, item.phone));
+                if (!phone?.recipients) confirmedLegacy.add(item.occurrenceId);
+            }
+            if (!phone?.recipients) continue;
+            const key = this._whatsappDestinationKey(item, phone.digits);
+            for (const occurrenceId of item.occurrenceIds || [item.occurrenceId]) {
+                if (!selectedDestinations.has(occurrenceId)) selectedDestinations.set(occurrenceId, new Set());
+                selectedDestinations.get(occurrenceId).add(key);
+            }
+        }
+        for (const [occurrenceId, destinations] of selectedDestinations) {
+            if ([...destinations].every(key => confirmedDestinations.has(key))) confirmedLegacy.add(occurrenceId);
+            else confirmedLegacy.delete(occurrenceId);
+        }
+        return [...confirmedLegacy].sort();
+    }
+
+    getDeferredWhatsappItems() {
+        const rows = this._queryRows(`
+            SELECT i.* FROM whatsapp_campaign_items i
+            JOIN whatsapp_campaigns c ON c.campaign_id = i.campaign_id
+            WHERE i.status = 'confirmed' OR (i.status = 'deferred' AND c.status = 'completed')
+            ORDER BY i.rowid DESC
+        `).map(row => this._readWhatsappCampaignItem(row));
+        const confirmed = new Set(rows.filter(item => item.status === 'confirmed')
+            .map(item => this._whatsappDestinationKey(item, item.phone)));
+        const dismissed = new Set(this.getDismissedWhatsappOccurrenceIds());
+        const deferred = new Map();
+        for (const item of rows) {
+            const phone = item.phones[0];
+            if (item.status !== 'deferred' || !phone?.recipients) continue;
+            const key = this._whatsappDestinationKey(item, phone.digits);
+            const occurrenceIds = (item.occurrenceIds || [item.occurrenceId]).filter(id => !dismissed.has(id));
+            if (!confirmed.has(key) && !deferred.has(key) && occurrenceIds.length) {
+                const occurrenceId = occurrenceIds.includes(item.occurrenceId) ? item.occurrenceId : occurrenceIds[0];
+                deferred.set(key, { ...item, occurrenceId, occurrenceIds });
+            }
+        }
+        return [...deferred.values()];
     }
 
     dismissWhatsappOccurrence(occurrenceId, at) {
@@ -1729,7 +2269,7 @@ class AppDatabase {
 
     // --- Coletas ---
     addColeta(coleta) {
-        return this._persistAtomic(() => this._insertColeta(coleta));
+        return this._mutate(() => this._insertColeta(coleta));
     }
 
     _validateColeta(coleta) {
@@ -1797,7 +2337,7 @@ class AppDatabase {
                 throw new Error('Operação já salva com conteúdo diferente');
             }
         } else {
-            this._persistAtomic(() => {
+            this._mutate(() => {
                 normalized.forEach(entry => {
                     if (this.db.exec('SELECT id FROM coletas WHERE sync_id = ?', [entry.sync_id]).length) {
                         throw new Error('Conflito de identificador de coleta');
@@ -1847,7 +2387,7 @@ class AppDatabase {
     }
 
     markColetasSynced(coletas) {
-        this._persistAtomic(() => {
+        this._mutate(() => {
             const syncedAt = new Date().toISOString();
             coletas.forEach(coleta => {
                 const current = this.db.exec('SELECT sync_id FROM coletas WHERE id = ?', [coleta.id]);
@@ -1865,7 +2405,7 @@ class AppDatabase {
         const existing = row[0].values[0][0];
         if (existing) return existing;
         const syncId = this._newChangeId();
-        this._persistAtomic(() => {
+        this._mutate(() => {
             this.db.run('UPDATE coletas SET sync_id = ? WHERE id = ?', [syncId, id]);
         });
         return syncId;

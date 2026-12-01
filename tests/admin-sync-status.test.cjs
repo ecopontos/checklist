@@ -44,9 +44,8 @@ function loadAdmin(overrides = {}) {
     getGasRouteToken: () => 'token',
     setGasRouteToken() {},
     getGasStatus: async () => ({ ok: true, apiVersion: 12, routeChangesConfigured: true }),
-    checkAndImportRoteiros: async () => ({ checked: true, updated: false }),
     syncPendingRoteiroChanges: async () => ({ ok: true, count: 0 }),
-    syncCadastro: async () => ({ ok: true, enviados: 0, recebidos: 0 }),
+    syncCadastro: async () => ({ ok: true, enviados: 0, recebidos: 0, csv: { checked: true, updated: false } }),
     REQUIRED_GAS_API_VERSION: 12,
     getApelido: () => '',
     setApelido() {},
@@ -66,7 +65,10 @@ const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 test('GAS avanca e leitura demorada continua ate aplicar o resultado', async () => {
   let finishNetworkRead;
   const admin = loadAdmin({
-    checkAndImportRoteiros: () => new Promise(resolve => { finishNetworkRead = resolve; })
+    syncCadastro: (_db, options) => {
+      assert.equal(options.importarCsv, true);
+      return new Promise(resolve => { finishNetworkRead = resolve; });
+    }
   });
 
   const update = admin.context.window.checkDriveUpdate();
@@ -81,7 +83,7 @@ test('GAS avanca e leitura demorada continua ate aplicar o resultado', async () 
   delayNotice.fn();
   assert.match(admin.elements.get('syncStatusText').textContent, /continua em segundo plano/i);
 
-  finishNetworkRead({ checked: true, updated: true, roteiros: 3, clientes: 5, pulados: 0 });
+  finishNetworkRead({ ok: true, csv: { checked: true, updated: true, roteiros: 3, clientes: 5, pulados: 0 } });
   await update;
   assert.match(admin.elements.get('syncStatusText').textContent, /Atualizado agora: 3 roteiros, 5 pontos/i);
 });
@@ -89,7 +91,7 @@ test('GAS avanca e leitura demorada continua ate aplicar o resultado', async () 
 test('falhas inesperadas viram erro visivel em vez de manter verificando', async () => {
   const admin = loadAdmin({
     getGasStatus: async () => { throw new Error('status indisponível'); },
-    checkAndImportRoteiros: async () => { throw new Error('Drive indisponível'); },
+    syncCadastro: async () => { throw new Error('Drive indisponível'); },
     syncPendingRoteiroChanges: async () => { throw new Error('fila indisponível'); }
   });
 
@@ -126,9 +128,9 @@ test('verificacao antiga conclui sem sobrescrever os indicadores da mais nova', 
     syncPendingRoteiroChanges: () => ++routeCalls === 1
       ? new Promise(resolve => { finishOldRoute = resolve; })
       : Promise.resolve({ ok: true, count: 0 }),
-    checkAndImportRoteiros: () => ++networkCalls === 1
+    syncCadastro: () => ++networkCalls === 1
       ? new Promise(resolve => { finishOldNetwork = resolve; })
-      : Promise.resolve({ checked: true, updated: true, roteiros: 2, clientes: 4, pulados: 0 })
+      : Promise.resolve({ ok: true, csv: { checked: true, updated: true, roteiros: 2, clientes: 4, pulados: 0 } })
   });
 
   const oldUpdate = admin.context.window.checkDriveUpdate();
