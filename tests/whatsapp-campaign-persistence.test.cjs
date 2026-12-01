@@ -62,7 +62,7 @@ test('init cria o schema e campanha ativa pode ser retomada do armazenamento', a
     ORDER BY name`)[0].values.flat();
   assert.deepEqual(Array.from(tables), ['whatsapp_campaign_items', 'whatsapp_campaigns']);
 
-  const created = h.db.createWhatsappCampaign(campaign());
+  const created = await h.db.createWhatsappCampaign(campaign());
   assert.equal(created.items[0].status, 'pending');
   assert.equal(created.createdAt, '2026-09-18T11:59:00.000Z');
 
@@ -76,17 +76,17 @@ test('init cria o schema e campanha ativa pode ser retomada do armazenamento', a
 
 test('transições persistem abertura e confirmação idempotente preserva o primeiro horário', async () => {
   const { db } = await setup();
-  db.createWhatsappCampaign(campaign());
-  const opened = db.transitionWhatsappCampaignItem('item-1', 'opened', {
+  await db.createWhatsappCampaign(campaign());
+  const opened = await db.transitionWhatsappCampaignItem('item-1', 'opened', {
     phoneSlot: 1, phone: '5548999990000', at: '2026-09-18T12:00:00.000Z'
   });
   assert.equal(opened.status, 'opened');
   assert.equal(db.getActiveWhatsappCampaign().items[0].status, 'opened');
 
-  db.transitionWhatsappCampaignItem('item-1', 'confirmed', {
+  await db.transitionWhatsappCampaignItem('item-1', 'confirmed', {
     at: '2026-09-18T12:01:00.000Z'
   });
-  const repeated = db.transitionWhatsappCampaignItem('item-1', 'confirmed', {
+  const repeated = await db.transitionWhatsappCampaignItem('item-1', 'confirmed', {
     at: '2026-09-18T12:02:00.000Z'
   });
   assert.deepEqual(Array.from(db.getConfirmedWhatsappOccurrenceIds()), ['occ-1']);
@@ -96,10 +96,10 @@ test('transições persistem abertura e confirmação idempotente preserva o pri
 
 test('falha de persistência restaura memória e armazenamento durante transição', async () => {
   const h = await setup();
-  h.db.createWhatsappCampaign(campaign());
+  await h.db.createWhatsappCampaign(campaign());
   const savedPending = h.storage.get('app3_db');
   h.failPersistence(true);
-  assert.throws(() => h.db.transitionWhatsappCampaignItem('item-1', 'deferred', {
+  await assert.rejects(() => h.db.transitionWhatsappCampaignItem('item-1', 'deferred', {
     at: '2026-09-18T12:00:00.000Z'
   }), /QuotaExceeded/);
   assert.equal(h.db.getActiveWhatsappCampaign().items[0].status, 'pending');
@@ -111,23 +111,23 @@ test('falha de persistência restaura memória e armazenamento durante transiç�
 
 test('uma segunda campanha ativa é rejeitada e pending impede conclusão', async () => {
   const { db } = await setup();
-  db.createWhatsappCampaign(campaign());
-  assert.throws(() => db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2' })), /ativa/i);
-  assert.throws(() => db.completeWhatsappCampaign('campaign-1', '2026-09-18T12:03:00.000Z'), /pending|pendente/i);
+  await db.createWhatsappCampaign(campaign());
+  await assert.rejects(() => db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2' })), /ativa/i);
+  await assert.rejects(() => db.completeWhatsappCampaign('campaign-1', '2026-09-18T12:03:00.000Z'), /pending|pendente/i);
   assert.equal(db.getActiveWhatsappCampaign().status, 'active');
 });
 
 test('deferred permite concluir, não confirma ocorrência e histórico contém só concluídas', async () => {
   const { db } = await setup();
-  db.createWhatsappCampaign(campaign());
-  db.transitionWhatsappCampaignItem('item-1', 'deferred', {
+  await db.createWhatsappCampaign(campaign());
+  await db.transitionWhatsappCampaignItem('item-1', 'deferred', {
     at: '2026-09-18T12:00:00.000Z'
   });
   assert.deepEqual(Array.from(db.getConfirmedWhatsappOccurrenceIds()), []);
-  db.completeWhatsappCampaign('campaign-1', '2026-09-18T12:03:00.000Z');
+  await db.completeWhatsappCampaign('campaign-1', '2026-09-18T12:03:00.000Z');
   assert.equal(db.getActiveWhatsappCampaign(), null);
 
-  db.createWhatsappCampaign(campaign({
+  await db.createWhatsappCampaign(campaign({
     campaignId: 'campaign-2',
     createdAt: '2026-09-18T13:00:00.000Z',
     items: [item({ itemId: 'item-2', occurrenceId: 'occ-2' })]
@@ -149,11 +149,11 @@ test('valida identificadores, data civil, telefones e transições permitidas', 
     items: [item({ phones: '5548999990000' })]
   })), /telefone|phones/i);
 
-  db.createWhatsappCampaign(campaign());
-  assert.throws(() => db.transitionWhatsappCampaignItem('item-1', 'confirmed', {
+  await db.createWhatsappCampaign(campaign());
+  await assert.rejects(() => db.transitionWhatsappCampaignItem('item-1', 'confirmed', {
     at: '2026-09-18T12:01:00.000Z'
   }), /transição|status/i);
-  assert.throws(() => db.transitionWhatsappCampaignItem('missing', 'deferred', {
+  await assert.rejects(() => db.transitionWhatsappCampaignItem('missing', 'deferred', {
     at: '2026-09-18T12:01:00.000Z'
   }), /item/i);
 });
@@ -204,27 +204,27 @@ test('diretório usa o tipo de resíduo cadastrado no SQLite e exclui clientes i
 
 test('normaliza instantes em UTC e ordena histórico pela cronologia entre offsets', async () => {
   const { db } = await setup();
-  const first = db.createWhatsappCampaign(campaign({
+  const first = await db.createWhatsappCampaign(campaign({
     createdAt: '2026-09-18T10:30:00-03:00'
   }));
   assert.equal(first.createdAt, '2026-09-18T13:30:00.000Z');
-  const opened = db.transitionWhatsappCampaignItem('item-1', 'opened', {
+  const opened = await db.transitionWhatsappCampaignItem('item-1', 'opened', {
     phoneSlot: 1, phone: '5548999990000', at: '2026-09-18T12:00:00-03:00'
   });
   assert.equal(opened.openedAt, '2026-09-18T15:00:00.000Z');
-  const confirmed = db.transitionWhatsappCampaignItem('item-1', 'confirmed', {
+  const confirmed = await db.transitionWhatsappCampaignItem('item-1', 'confirmed', {
     at: '2026-09-18T16:00:00+01:00'
   });
   assert.equal(confirmed.confirmedAt, '2026-09-18T15:00:00.000Z');
-  db.completeWhatsappCampaign('campaign-1', '2026-09-18T13:00:00-03:00');
+  await db.completeWhatsappCampaign('campaign-1', '2026-09-18T13:00:00-03:00');
 
-  db.createWhatsappCampaign(campaign({
+  await db.createWhatsappCampaign(campaign({
     campaignId: 'campaign-2',
     createdAt: '2026-09-18T14:00:00+02:00',
     items: [item({ itemId: 'item-2', occurrenceId: 'occ-2' })]
   }));
-  db.transitionWhatsappCampaignItem('item-2', 'deferred');
-  db.completeWhatsappCampaign('campaign-2', '2026-09-18T17:00:00+02:00');
+  await db.transitionWhatsappCampaignItem('item-2', 'deferred');
+  await db.completeWhatsappCampaign('campaign-2', '2026-09-18T17:00:00+02:00');
 
   const history = db.getWhatsappCampaignHistory();
   assert.deepEqual(Array.from(history, entry => entry.campaignId), ['campaign-1', 'campaign-2']);
@@ -235,7 +235,7 @@ test('normaliza instantes em UTC e ordena histórico pela cronologia entre offse
 
 test('abertura exige correspondência exata com slot e digits do snapshot', async () => {
   const { db } = await setup();
-  db.createWhatsappCampaign(campaign({
+  await db.createWhatsappCampaign(campaign({
     items: [item({
       phones: [
         { slot: 1, exibicao: '(48) 99999-0000', digits: '5548999990000' },
@@ -244,15 +244,15 @@ test('abertura exige correspondência exata com slot e digits do snapshot', asyn
     })]
   }));
 
-  assert.throws(() => db.transitionWhatsappCampaignItem('item-1', 'opened', {
+  await assert.rejects(() => db.transitionWhatsappCampaignItem('item-1', 'opened', {
     phoneSlot: 3, phone: '554833334444', at: '2026-09-18T12:00:00.000Z'
   }), /telefone|slot/i);
-  assert.throws(() => db.transitionWhatsappCampaignItem('item-1', 'opened', {
+  await assert.rejects(() => db.transitionWhatsappCampaignItem('item-1', 'opened', {
     phoneSlot: 1, phone: '554833334444', at: '2026-09-18T12:00:00.000Z'
   }), /telefone|slot/i);
   assert.equal(db.getActiveWhatsappCampaign().items[0].status, 'pending');
 
-  const opened = db.transitionWhatsappCampaignItem('item-1', 'opened', {
+  const opened = await db.transitionWhatsappCampaignItem('item-1', 'opened', {
     phoneSlot: 2, phone: '554833334444', at: '2026-09-18T12:00:00.000Z'
   });
   assert.equal(opened.status, 'opened');
@@ -264,17 +264,17 @@ test('resolve, restaura e lista ocorrências de forma idempotente e durável', a
   const h = await setup();
   assert.deepEqual(Array.from(h.db.getDismissedWhatsappOccurrenceIds()), []);
 
-  h.db.dismissWhatsappOccurrence('occ-1', '2026-11-05T12:00:00.000Z');
-  h.db.dismissWhatsappOccurrence('occ-1', '2026-11-05T13:00:00.000Z'); // idempotente
-  h.db.dismissWhatsappOccurrence('occ-2', '2026-11-05T12:30:00.000Z');
+  await h.db.dismissWhatsappOccurrence('occ-1', '2026-11-05T12:00:00.000Z');
+  await h.db.dismissWhatsappOccurrence('occ-1', '2026-11-05T13:00:00.000Z'); // idempotente
+  await h.db.dismissWhatsappOccurrence('occ-2', '2026-11-05T12:30:00.000Z');
   assert.deepEqual(Array.from(h.db.getDismissedWhatsappOccurrenceIds()), ['occ-1', 'occ-2']);
 
   // Persistência sobrevive ao reload do armazenamento
   const reloaded = await setup(h.storage.get('app3_db'));
   assert.deepEqual(Array.from(reloaded.db.getDismissedWhatsappOccurrenceIds()), ['occ-1', 'occ-2']);
 
-  reloaded.db.restoreWhatsappOccurrence('occ-1');
-  reloaded.db.restoreWhatsappOccurrence('inexistente'); // idempotente
+  await reloaded.db.restoreWhatsappOccurrence('occ-1');
+  await reloaded.db.restoreWhatsappOccurrence('inexistente'); // idempotente
   assert.deepEqual(Array.from(reloaded.db.getDismissedWhatsappOccurrenceIds()), ['occ-2']);
 });
 
@@ -290,16 +290,16 @@ test('repetir campanha parcial mantém só o número ainda sem confirmação par
   const first = item({ phones: [{ ...item().phones[0], recipients: [{ pjId: 'pj1', nome: 'Ana' }] }] });
   const second = item({ itemId: 'item-2',
     phones: [{ slot: 1, digits: '5548988880000', recipients: [{ pjId: 'pj1', nome: 'Bia' }] }] });
-  db.createWhatsappCampaign(campaign({ items: [first, second] }));
-  db.transitionWhatsappCampaignItem(first.itemId, 'opened', {
+  await db.createWhatsappCampaign(campaign({ items: [first, second] }));
+  await db.transitionWhatsappCampaignItem(first.itemId, 'opened', {
     phoneSlot: 1, phone: first.phones[0].digits, at: '2026-09-18T12:00:00Z'
   });
-  db.transitionWhatsappCampaignItem(first.itemId, 'confirmed', { at: '2026-09-18T12:01:00Z' });
-  db.transitionWhatsappCampaignItem(second.itemId, 'deferred');
-  db.completeWhatsappCampaign('campaign-1', '2026-09-18T12:02:00Z');
+  await db.transitionWhatsappCampaignItem(first.itemId, 'confirmed', { at: '2026-09-18T12:01:00Z' });
+  await db.transitionWhatsappCampaignItem(second.itemId, 'deferred');
+  await db.completeWhatsappCampaign('campaign-1', '2026-09-18T12:02:00Z');
   assert.equal(db.getConfirmedWhatsappOccurrenceIds().length, 0);
 
-  const retry = db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2',
+  const retry = await db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2',
     items: [{ ...first, itemId: 'retry-1' }, { ...second, itemId: 'retry-2' }]
   }));
   assert.deepEqual(Array.from(retry.items, entry => entry.itemId), ['retry-2']);
@@ -311,24 +311,24 @@ test('confirmar novo destinatário não oculta outro que ficou adiado', async ()
   const date = '2026-09-18T12:00:00Z';
   const destination = (itemId, digits) => item({ itemId,
     phones: [{ slot: 1, digits, recipients: [{ nome: itemId }] }] });
-  const send = entry => {
-    db.transitionWhatsappCampaignItem(entry.itemId, 'opened', { phoneSlot: 1, phone: entry.phones[0].digits, at: date });
-    db.transitionWhatsappCampaignItem(entry.itemId, 'confirmed', { at: date });
+  const send = async entry => {
+    await db.transitionWhatsappCampaignItem(entry.itemId, 'opened', { phoneSlot: 1, phone: entry.phones[0].digits, at: date });
+    await db.transitionWhatsappCampaignItem(entry.itemId, 'confirmed', { at: date });
   };
   const a = destination('a', '5548999990000');
   const b = destination('b', '5548988880000');
   const c = destination('c', '5548977770000');
-  db.createWhatsappCampaign(campaign({ items: [a, b] }));
-  send(a);
-  db.transitionWhatsappCampaignItem(b.itemId, 'deferred');
-  db.completeWhatsappCampaign('campaign-1', date);
-  db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2', items: [c] }));
-  send(c);
+  await db.createWhatsappCampaign(campaign({ items: [a, b] }));
+  await send(a);
+  await db.transitionWhatsappCampaignItem(b.itemId, 'deferred');
+  await db.completeWhatsappCampaign('campaign-1', date);
+  await db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2', items: [c] }));
+  await send(c);
   assert.deepEqual(Array.from(db.getConfirmedWhatsappOccurrenceIds()), []);
-  db.completeWhatsappCampaign('campaign-2', date);
+  await db.completeWhatsappCampaign('campaign-2', date);
   const retry = { ...b, itemId: 'b-retry' };
-  db.createWhatsappCampaign(campaign({ campaignId: 'campaign-3', items: [retry] }));
-  send(retry);
+  await db.createWhatsappCampaign(campaign({ campaignId: 'campaign-3', items: [retry] }));
+  await send(retry);
   assert.deepEqual(Array.from(db.getConfirmedWhatsappOccurrenceIds()), ['occ-1']);
 });
 
@@ -338,15 +338,15 @@ test('mesma mensagem e número em uma parada compartilham envio entre ocorrênci
   const original = item({ phones: [{ ...item().phones[0], recipients: [{ nome: 'Ana' }] }] });
   const other = { ...original, itemId: 'item-2', occurrenceId: 'occ-2',
     phones: [{ ...original.phones[0], recipients: [{ nome: 'Bia' }] }] };
-  const created = db.createWhatsappCampaign(campaign({ items: [original, other] }));
+  const created = await db.createWhatsappCampaign(campaign({ items: [original, other] }));
   assert.equal(created.items.length, 1);
   assert.deepEqual(Array.from(created.items[0].occurrenceIds), ['occ-1', 'occ-2']);
   assert.deepEqual(Array.from(created.items[0].phones[0].recipients, r => r.nome), ['Ana', 'Bia']);
-  db.transitionWhatsappCampaignItem(original.itemId, 'opened', { phoneSlot: 1, phone: original.phones[0].digits, at: date });
-  db.transitionWhatsappCampaignItem(original.itemId, 'confirmed', { at: date });
+  await db.transitionWhatsappCampaignItem(original.itemId, 'opened', { phoneSlot: 1, phone: original.phones[0].digits, at: date });
+  await db.transitionWhatsappCampaignItem(original.itemId, 'confirmed', { at: date });
   assert.deepEqual(Array.from(db.getConfirmedWhatsappOccurrenceIds()), ['occ-1', 'occ-2']);
-  db.completeWhatsappCampaign('campaign-1', date);
-  const later = db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2', items: [
+  await db.completeWhatsappCampaign('campaign-1', date);
+  const later = await db.createWhatsappCampaign(campaign({ campaignId: 'campaign-2', items: [
     { ...original, itemId: 'item-3', occurrenceId: 'occ-3' },
     { ...original, itemId: 'item-4', occurrenceId: 'occ-4', message: 'Outra mensagem' },
     { ...original, itemId: 'item-5', occurrenceId: 'occ-5', idRota: '43' }

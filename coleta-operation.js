@@ -558,6 +558,7 @@ async function saveOperation() {
             };
         });
         const savedColetas = await db.saveColetaOperation({ operationId, data: date, roteiro: roteiroNome, entries: payload });
+        await db.flush({ exigirPersistencia: true });
         savedSyncIds = new Set(savedColetas.map(item => item.sync_id));
 
         operationSaved = true;

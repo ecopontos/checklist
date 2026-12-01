@@ -85,11 +85,26 @@ export function syncPendingColetas(db) {
 async function runPendingColetas_(db) {
     const pending = db.getUnsyncedColetas();
     let count = 0;
+    const persist = async () => {
+        try {
+            await db.flush?.({ exigirPersistencia: true });
+            return null;
+        } catch (error) {
+            return { ok: false, error: error.message, count, pending: db.getUnsyncedColetas().length };
+        }
+    };
+    const openingError = await persist();
+    if (openingError) return openingError;
     for (let offset = 0; offset < pending.length; offset += 100) {
         // Persistir o ID antes da primeira tentativa também para registros legados.
-        const batch = pending.slice(offset, offset + 100).map(c => ({
+        const rows = pending.slice(offset, offset + 100);
+        const batch = rows.map(c => ({
             ...c, sync_id: c.sync_id || db.ensureColetaSyncId(c.id)
         }));
+        if (rows.some(c => !c.sync_id)) {
+            const idError = await persist();
+            if (idError) return idError;
+        }
         const result = await pushColetas(batch);
         if (!result.ok) return { ...result, count, pending: db.getUnsyncedColetas().length };
         const inserted = result.count;
@@ -100,6 +115,8 @@ async function runPendingColetas_(db) {
         }
         if (typeof db.markColetasSynced === 'function') db.markColetasSynced(batch);
         else batch.forEach(c => db.markColetaSynced(c.id, c.sync_id));
+        const ackError = await persist();
+        if (ackError) return ackError;
         count += batch.length;
     }
     return { ok: true, count, pending: db.getUnsyncedColetas().length };
@@ -606,7 +623,7 @@ async function runCadastroSync_(db, importarCsv) {
         const novasPjs = db.listarOperacoesCadastroPendentes().filter(op => op.tipo === 'pj' && !opsPjConsideradas.has(op.opId));
         if ((round === 0 && (migrado || status.clientesConfigurado)) || novasPjs.length) {
             novasPjs.forEach(op => opsPjConsideradas.add(op.opId));
-            const clientes = await syncClientes(db);
+            const clientes = await sincronizarFilaClientes(db);
             if (!clientes.ok && (migrado || novasPjs.length)) return { ...clientes, ...total };
             total.clientesSincronizados ||= clientes.ok;
         }
@@ -644,24 +661,31 @@ async function runCadastroSync_(db, importarCsv) {
         retidos.forEach(p => pontosRetidos.add(p.id_rota));
         erroPonto ||= result.invalid?.pontosMotivos?.find(p => pontosRetidos.has(p.id_rota))?.motivo;
         const confirmados = pendente.pontos.filter(p => !pontosRetidos.has(p.id_rota));
-        db.marcarCadastroEnviado({ pontos: confirmados, roteiros: pendente.roteiros });
+        const { conflitos, recebidos } = db.aplicarLoteCadastroSincronizado({
+            confirmados, roteiros: pendente.roteiros, result
+        });
+        await db.flush({ exigirPersistencia: true });
         total.enviados += confirmados.length + pendente.roteiros.length;
         total.invalidos += (result.invalid?.pontos?.length || 0) + (result.invalid?.roteiros?.length || 0);
 
-        const conflitos = db.aplicarCadastroRemoto(result.conflitos, { forcar: true });
-        const recebidos = db.aplicarCadastroRemoto({ pontos: result.pontos || [], roteiros: result.roteiros || [] });
-        if (Array.isArray(result.canonicos)) db.aplicarCadastroRemoto({ pontos: result.canonicos });
         total.recebidos += recebidos.pontos + recebidos.roteiros + conflitos.pontos + conflitos.roteiros;
         total.excluidos += recebidos.excluidos + conflitos.excluidos;
         total.avisos.push(...recebidos.avisos, ...conflitos.avisos);
 
-        db.setCadastroRev(result.hasMore ? result.cursor : result.rev);
         const pendentes = db.getCadastroPendenteCount();
         if (!result.hasMore) {
-            if (!pendentes) return { ok: true, ...total, pendentes: 0 };
-            if (!pendente.pontos.length && !pendente.roteiros.length) {
-                const temNovaPj = db.listarOperacoesCadastroPendentes().some(op => op.tipo === 'pj' && !opsPjConsideradas.has(op.opId));
-                if (temNovaPj) continue;
+            const loteVazio = !pendente.pontos.length && !pendente.roteiros.length;
+            if (!pendentes || loteVazio) {
+                const operacoes = db.listarOperacoesCadastroPendentes();
+                if (operacoes.some(op => op.tipo === 'pj' && !opsPjConsideradas.has(op.opId))) continue;
+                // Todos os pontos enviáveis já tiveram sua vez. O GAS valida
+                // as dependências de cada retirada contra o cadastro confirmado.
+                if (operacoes.some(retiraPj)) {
+                    const clientes = await sincronizarFilaClientes(db, opsPjConsideradas);
+                    if (!clientes.ok) return { ...clientes, ...total };
+                    total.clientesSincronizados = true;
+                }
+                if (!pendentes) return { ok: true, ...total, pendentes: 0 };
                 const error = pontosRetidos.size ? (erroPonto || 'Há pontos com dados inválidos.')
                     : 'Há paradas aguardando a confirmação da PJ no Drive.';
                 return { ok: false, error, ...total, pendentes };
@@ -679,19 +703,36 @@ async function runCadastroSync_(db, importarCsv) {
 
 const clientesSyncs = new WeakMap();
 
+function retiraPj(op) {
+    return op.tipo === 'pj' && Number(op.dados.ativo) === 0;
+}
+
 export function syncClientes(db) {
+    if (db.listarOperacoesCadastroPendentes().some(retiraPj) && db.getCadastroPendenteCount()) {
+        return syncCadastro(db);
+    }
+    return sincronizarFilaClientes(db);
+}
+
+function sincronizarFilaClientes(db, retiradasLiberadas) {
     if (clientesSyncs.has(db)) return clientesSyncs.get(db);
-    const task = runClientesSync_(db).catch(e => ({ok:false,error:e.message}))
+    const task = runClientesSync_(db, retiradasLiberadas).catch(e => ({ok:false,error:e.message}))
         .finally(() => clientesSyncs.delete(db));
     clientesSyncs.set(db,task);
     return task;
 }
 
-async function runClientesSync_(db) {
+async function runClientesSync_(db, retiradasLiberadas) {
     const url = getGasUrl(), token = getGasRouteToken();
     if (!url || !token) return {ok:false,skipped:true,error:'Configure a URL e o token do cadastro.'};
     const bloqueados = new Set(db.listarConflitosCadastro().map(r => r.tipo + '/' + r.id));
-    const fila = db.listarOperacoesCadastroPendentes().filter(op => !bloqueados.has(op.tipo + '/' + op.id));
+    const aguardarPontos = db.getCadastroPendenteCount() > 0;
+    const adiados = new Set();
+    const fila = db.listarOperacoesCadastroPendentes().filter(op => {
+        const chave = op.tipo + '/' + op.id;
+        if (aguardarPontos && retiraPj(op) && !retiradasLiberadas?.has(op.opId)) adiados.add(chave);
+        return !adiados.has(chave) && !bloqueados.has(chave);
+    });
     let enviados = 0, rev;
     do {
         const ativos = new Set(db.listarOperacoesCadastroPendentes().map(op => op.opId));

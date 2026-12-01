@@ -17,14 +17,44 @@ export function idRotaValido(value) {
 }
 const IDB_NAME = 'satelite-checklist';
 const IDB_STORE = 'kv';
+const IDB_VERSION = 2;
+const DB_LOCK = `${IDB_NAME}:${DB_KEY}`;
+
+class DatabaseUpgradeBlocked extends Error {}
+
+function showDatabaseNotice(message) {
+    const notice = document.createElement('section');
+    notice.setAttribute('role', 'alert');
+    Object.assign(notice.style, {
+        position: 'fixed', inset: '0', zIndex: '2147483647', background: '#fff',
+        color: '#222', padding: '2rem', font: '1rem system-ui'
+    });
+    const text = document.createElement('p');
+    text.textContent = message;
+    const retry = document.createElement('button');
+    retry.textContent = 'Recarregar';
+    retry.addEventListener('click', () => location.reload());
+    notice.append(text, retry);
+    document.body.append(notice);
+    retry.focus?.();
+}
 
 function idbOpen() {
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open(IDB_NAME, 1);
-        request.onupgradeneeded = () => request.result.createObjectStore(IDB_STORE);
-        request.onsuccess = () => resolve(request.result);
+        const request = indexedDB.open(IDB_NAME, IDB_VERSION);
+        let blocked = false;
+        request.onupgradeneeded = event => {
+            if (event.oldVersion === 0) request.result.createObjectStore(IDB_STORE);
+        };
+        request.onsuccess = () => {
+            if (blocked) request.result.close();
+            else resolve(request.result);
+        };
         request.onerror = () => reject(request.error);
-        request.onblocked = () => reject(new Error('IndexedDB bloqueado por outra aba.'));
+        request.onblocked = () => {
+            blocked = true;
+            reject(new DatabaseUpgradeBlocked('Feche as abas e janelas com a versão anterior do aplicativo para concluir a atualização do banco local. Depois, recarregue esta página.'));
+        };
     });
 }
 
@@ -46,7 +76,37 @@ class AppDatabase {
         this._pendingBytes = null;
         this._writing = null;
         this._resetting = false;
-        this._saveErrorNotified = false;
+        this._saveErrorNotice = null;
+        this._releaseLock = null;
+        this._inactive = false;
+        this._initializing = null;
+        this._readOnly = false;
+    }
+
+    async _acquireLock() {
+        const locks = globalThis.navigator?.locks;
+        if (!locks?.request) {
+            throw new Error('Este navegador não oferece o bloqueio necessário para proteger os dados em várias abas. Use um navegador atualizado e abra o aplicativo por HTTPS.');
+        }
+        await new Promise((resolve, reject) => {
+            locks.request(DB_LOCK, { ifAvailable: true }, lock => {
+                if (!lock) {
+                    reject(new Error('O aplicativo está em uso em outra aba ou janela. Salve o trabalho nessa aba e feche-a antes de recarregar aqui.'));
+                    return;
+                }
+                return new Promise(release => {
+                    this._releaseLock = release;
+                    resolve();
+                });
+            }).catch(error => reject(new Error('O navegador bloqueou o acesso exclusivo aos dados locais.', { cause: error })));
+        });
+    }
+
+    _releaseDatabaseLock() {
+        this._idb?.close();
+        this._idb = null;
+        this._releaseLock?.();
+        this._releaseLock = null;
     }
 
     // Abre o IndexedDB e devolve os bytes salvos. Na primeira execução migra o
@@ -89,18 +149,77 @@ class AppDatabase {
             const href = link.href;
             if (!href || href.startsWith('javascript:') || new URL(href).origin !== location.origin) return;
             event.preventDefault();
-            this.flush().finally(() => { location.href = href; });
+            this.flush({ exigirPersistencia: true }).then(() => { location.href = href; })
+                .catch(() => {});
         }, true);
         window.addEventListener('beforeunload', event => {
             if (!this.hasPendingWrites()) return;
             event.preventDefault();
             event.returnValue = '';
         });
+        window.addEventListener('pagehide', () => {
+            if (this.hasPendingWrites()) return;
+            this._inactive = true;
+            this._releaseDatabaseLock();
+        });
+        window.addEventListener('pageshow', event => {
+            if (event.persisted && this._inactive) location.reload();
+        });
     }
 
-    async init() {
-        if (this.db) return;
+    init({ somenteLeitura = false } = {}) {
+        if (!this._initializing) {
+            this._readOnly = somenteLeitura;
+            this._initializing = somenteLeitura ? this._openSnapshot() : this._init();
+        }
+        return this._initializing;
+    }
 
+    // A janela de impressão usa os dados confirmados pela aba de Roteiros.
+    async _openSnapshot() {
+        const conn = await idbOpen();
+        let bytes;
+        try {
+            bytes = await idbRun(conn, 'readonly', store => store.get(DB_KEY));
+        } finally {
+            conn.close();
+        }
+        if (!bytes) throw new Error('Nenhum banco local disponível para impressão.');
+        this.SQL = await initSqlJs({ locateFile: file => `./vendor/${file}` });
+        this.db = new this.SQL.Database(new Uint8Array(bytes));
+    }
+
+    async _init() {
+        const browser = typeof window !== 'undefined' && typeof document !== 'undefined';
+        if (browser) {
+            try {
+                await this._acquireLock();
+            } catch (error) {
+                showDatabaseNotice(error.message);
+                throw error;
+            }
+        }
+        try {
+            await this._openDatabase(browser);
+            if (browser) {
+                await this.flush({ exigirPersistencia: true });
+                this._installUnloadGuard();
+            }
+        } catch (cause) {
+            if (!browser) throw cause;
+            this._saveErrorNotice?.remove();
+            this._saveErrorNotice = null;
+            this.db?.close();
+            this.db = null;
+            this._releaseDatabaseLock();
+            const error = cause instanceof DatabaseUpgradeBlocked ? cause
+                : new Error('Não foi possível abrir ou gravar o armazenamento local. Verifique se o navegador permite armazenar os dados deste aplicativo e recarregue.', { cause });
+            showDatabaseNotice(error.message);
+            throw error;
+        }
+    }
+
+    async _openDatabase(browser) {
         // Load sql.js
         this.SQL = await initSqlJs({
             locateFile: file => `./vendor/${file}`
@@ -110,13 +229,14 @@ class AppDatabase {
         if (typeof indexedDB !== 'undefined' && indexedDB) {
             try {
                 savedBytes = await this._loadFromIndexedDb();
-                this._installUnloadGuard();
             } catch (error) {
+                if (browser) throw error;
                 console.warn('IndexedDB indisponível; usando localStorage.', error);
                 this._idb = null;
             }
         }
         if (!this._idb) {
+            if (browser) throw new Error('IndexedDB indisponível.');
             const savedDb = localStorage.getItem(DB_KEY);
             if (savedDb) savedBytes = new Uint8Array(JSON.parse(savedDb));
         }
@@ -187,6 +307,10 @@ class AppDatabase {
         // roteiro em todos os dispositivos mesmo depois de renomeado.
         addColumn('roteiros', 'chave');
         this.db.run(`
+            CREATE TABLE IF NOT EXISTS cadastro_sync_cursor (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                revisao INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS roteiro_alias (
                 nome_origem TEXT PRIMARY KEY,
                 roteiro_id INTEGER NOT NULL
@@ -197,6 +321,8 @@ class AppDatabase {
             );
         `);
         addColumn('cliente_excluido', 'enviado_em');
+        // O marcador legado podia avançar antes da gravação do SQLite. Releia desde zero.
+        localStorage.removeItem?.('app3_cadastro_rev');
         this.save();
     }
 
@@ -244,7 +370,7 @@ class AppDatabase {
             if (!i.inclusao_id || !idRotaValido(i.id_rota) || i.roteiro_chave !== roteiro_chave ||
                 (!i.baseline && !Number.isFinite(Date.parse(i.incluido_em)))) throw Error('Inclusão inválida');
         }
-        this._persistAtomic(() => {
+        this._mutate(() => {
             const previous = this._queryRows('SELECT rev FROM novidades_revisoes WHERE roteiro_chave=?',[roteiro_chave])[0];
             if (previous && previous.rev > rev) return;
             for (const i of inclusoes) {
@@ -281,7 +407,7 @@ class AppDatabase {
             ['roteiro_snapshot', 'TEXT'],
             ['context_source', 'TEXT']
         ];
-        this._persistAtomic(() => {
+        this._mutate(() => {
             additions.forEach(([name, type]) => {
                 if (!cols.includes(name)) this.db.run(`ALTER TABLE coletas ADD COLUMN ${name} ${type}`);
             });
@@ -448,6 +574,8 @@ class AppDatabase {
     }
 
     save() {
+        if (this._readOnly) throw new Error('O banco está em modo somente leitura.');
+        if (this._inactive) throw new Error('Recarregue a página para acessar o banco local.');
         if (this._resetting) return;
         const data = this.db.export();
         if (this._idb) {
@@ -459,26 +587,51 @@ class AppDatabase {
         localStorage.setItem(DB_KEY, JSON.stringify(array));
     }
 
+    _showSaveError() {
+        if (this._saveErrorNotice || typeof document === 'undefined') return;
+        const notice = document.createElement('section');
+        notice.setAttribute('role', 'alert');
+        Object.assign(notice.style, {
+            position: 'fixed', bottom: '1rem', right: '1rem', zIndex: '2147483647',
+            maxWidth: '24rem', padding: '1rem', border: '1px solid #b44230',
+            background: '#fff', color: '#222', font: '1rem system-ui'
+        });
+        const text = document.createElement('p');
+        text.textContent = 'O navegador não conseguiu gravar os dados. Tente salvar novamente ou baixe um backup desta aba antes de fechá-la.';
+        const backup = document.createElement('button');
+        backup.textContent = 'Baixar backup';
+        backup.addEventListener('click', () => this.downloadDatabase());
+        const retry = document.createElement('button');
+        retry.textContent = 'Tentar salvar novamente';
+        retry.addEventListener('click', () => {
+            retry.disabled = true;
+            this.flush({ exigirPersistencia: true }).catch(() => { retry.disabled = false; });
+        });
+        notice.append(text, backup, retry);
+        document.body.append(notice);
+        this._saveErrorNotice = notice;
+    }
+
     // Grava sempre o retrato mais recente; saves feitos durante uma gravação
     // em andamento são coalescidos na próxima volta do laço.
     _writeToIndexedDb() {
         if (this._writing) return this._writing;
         this._writing = (async () => {
+            let bytes;
             try {
                 while (this._pendingBytes) {
-                    const bytes = this._pendingBytes;
+                    bytes = this._pendingBytes;
                     this._pendingBytes = null;
                     await idbRun(this._idb, 'readwrite', store => store.put(bytes, DB_KEY));
                     this._lastWriteError = null;
                 }
+                this._saveErrorNotice?.remove();
+                this._saveErrorNotice = null;
             } catch (error) {
+                this._pendingBytes ??= bytes;
                 this._lastWriteError = error;
                 console.error('Falha ao gravar o banco local no IndexedDB.', error);
-                if (!this._saveErrorNotified && typeof alert === 'function') {
-                    this._saveErrorNotified = true;
-                    alert('Não foi possível salvar os dados locais neste dispositivo. '
-                        + 'Faça um backup pela tela Admin antes de fechar o app.');
-                }
+                this._showSaveError();
             } finally {
                 this._writing = null;
             }
@@ -492,6 +645,8 @@ class AppDatabase {
 
     // Resolve quando o último save() já estiver gravado no disco.
     async flush({ exigirPersistencia = false } = {}) {
+        if (this._inactive) throw new Error('Recarregue a página para acessar o banco local.');
+        if (this._pendingBytes && !this._writing) this._writeToIndexedDb();
         while (this._writing) await this._writing;
         if (exigirPersistencia && this._lastWriteError) throw this._lastWriteError;
     }
@@ -499,25 +654,57 @@ class AppDatabase {
     // Apaga o banco local (Admin > Resetar). Depois disso nenhum save() grava
     // mais nada até a página ser recarregada.
     async resetStorage() {
+        if (this._readOnly) throw new Error('O banco está em modo somente leitura.');
+        if (this._inactive) throw new Error('Recarregue a página para acessar o banco local.');
         this._resetting = true;
         this._pendingBytes = null;
         await this.flush();
         if (this._idb) await idbRun(this._idb, 'readwrite', store => store.delete(DB_KEY));
+        this._pendingBytes = null;
         localStorage.removeItem(DB_KEY);
+        localStorage.removeItem('app3_cadastro_rev');
         localStorage.removeItem('app3_last_drive_sync');
         localStorage.removeItem('app3_last_roteiros_csv_drive_sync');
     }
 
-    _persistAtomic(action) {
+    // Descarta a mutação em memória (e qualquer gravação pendente dela) voltando
+    // ao retrato anterior, depois propaga o erro.
+    _restoreSnapshot(before, error) {
+        this.db.close();
+        this.db = new this.SQL.Database(before);
+        this._pendingBytes = null;
+        this._lastWriteError = null;
+        this._saveErrorNotice?.remove();
+        this._saveErrorNotice = null;
+        throw error;
+    }
+
+    // Atômico em memória: aplica a mutação e enfileira a gravação; desfaz apenas
+    // se a própria mutação (ou um save síncrono, como no localStorage) falhar. A
+    // durabilidade fica a cargo de um flush explícito ou da saída da página.
+    _mutate(action) {
         const before = this.db.export();
         try {
             const result = action();
             this.save();
             return result;
         } catch (error) {
-            this.db.close();
-            this.db = new this.SQL.Database(before);
-            throw error;
+            this._restoreSnapshot(before, error);
+        }
+    }
+
+    // Atômico durável: além da mutação em memória, exige a confirmação da
+    // gravação (inclusive a escrita assíncrona no IndexedDB) e desfaz tudo se a
+    // persistência falhar. Por depender dessa confirmação, é assíncrono.
+    async _persistAtomic(action) {
+        const before = this.db.export();
+        try {
+            const result = action();
+            this.save();
+            await this.flush({ exigirPersistencia: true });
+            return result;
+        } catch (error) {
+            this._restoreSnapshot(before, error);
         }
     }
 
@@ -561,7 +748,7 @@ class AppDatabase {
         if (tipo === 'vinculo') { dados.pj_id = dados.pj_id ?? existing.pj_id; dados.pf_id = dados.pf_id ?? existing.pf_id; }
         const values = fields.map(field => field === 'id' ? id : field === 'criado_em' ? (dados.criado_em || existing.criado_em || agora) : field === 'atualizado_em' ? agora :
             field === 'ativo' ? (dados.ativo === undefined ? (existing.ativo ?? 1) : (dados.ativo === false ? 0 : 1)) : (dados[field] ?? existing[field] ?? ''));
-        return this._persistAtomic(() => {
+        return this._mutate(() => {
             if (tipo === 'vinculo') {
                 const refs = this._queryRows('SELECT id, ativo FROM cadastro_pj WHERE id = ? UNION ALL SELECT id, ativo FROM cadastro_pf WHERE id = ?', [dados.pj_id, dados.pf_id]);
                 if (refs.length !== 2 || refs.some(row => Number(row.ativo) !== 1)) throw new Error('Vínculo exige PJ e PF ativas existentes.');
@@ -618,7 +805,7 @@ class AppDatabase {
             const rev = canonicos.get(op.tipo + '/' + op.id);
             if (!Number.isSafeInteger(rev) || rev <= op.revBase) throw new Error('Recibo sem registro na revisão confirmada.');
         }
-        this._persistAtomic(() => {
+        this._mutate(() => {
             this.db.run('BEGIN');
             for (const id of resposta.aceitas) this.db.run('DELETE FROM cadastro_outbox WHERE op_id=?',[id]);
             for (const falha of [...resposta.invalidas,...resposta.conflitos]) {
@@ -647,7 +834,7 @@ class AppDatabase {
     resolverConflitoCadastro(tipo,id,decisao) {
         const conflito = this.listarConflitosCadastro().find(r => r.tipo === tipo && r.id === id);
         if (!conflito || !['local','remoto'].includes(decisao)) throw new Error('Decisão de conflito inválida.');
-        return this._persistAtomic(() => {
+        return this._mutate(() => {
             this.db.run('BEGIN');
             this.db.run('DELETE FROM cadastro_outbox WHERE tipo=? AND entidade_id=?',[tipo,id]);
             this.db.run('DELETE FROM cadastro_conflitos WHERE tipo=? AND entidade_id=?',[tipo,id]);
@@ -674,7 +861,7 @@ class AppDatabase {
                 .concat(this._queryRows('SELECT id FROM cadastro_vinculo WHERE pj_id = ? AND ativo = 1', [id]).map(row => ({ ...row, tipo: 'vinculo' })))
             : tipo === 'pf' ? this._queryRows("SELECT id, 'vinculo' AS tipo FROM cadastro_vinculo WHERE pf_id = ? AND ativo = 1", [id]) : [];
         if (dependencias.length) { const error = new Error('Entidade possui dependências ativas.'); error.code = 'CADASTRO_DEPENDENCIAS_ATIVAS'; error.dependencias = dependencias; throw error; }
-        return this._persistAtomic(() => {
+        return this._mutate(() => {
             const agora = new Date().toISOString();
             this.db.run(`UPDATE ${table} SET ativo = 0, rev = rev + 1, atualizado_em = ? WHERE id = ?`, [agora, id]);
             const snapshot = this._queryRows(`SELECT * FROM ${table} WHERE id = ?`, [id])[0];
@@ -911,7 +1098,7 @@ class AppDatabase {
                     'UPDATE clientes SET ordem = ?, editado_em = ? WHERE id_rota = ? AND roteiro_id = ?',
                     [ordem, alteredAt, cliente.id_rota, roteiroId]
                 );
-                // Pontos criados no app (ids "APP-n") não existem no Access.
+                // Pontos criados no app (prefixo "APP-") não existem no Access.
                 if (!/^\d+$/.test(String(cliente.id_rota))) return;
                 this.db.run(`
                     INSERT INTO roteiro_change_outbox
@@ -954,12 +1141,22 @@ class AppDatabase {
     }
 
     getCadastroRev() {
-        const rev = Number(localStorage.getItem('app3_cadastro_rev'));
-        return Number.isFinite(rev) && rev > 0 ? rev : 0;
+        return this.db.exec('SELECT revisao FROM cadastro_sync_cursor WHERE id = 1')[0]?.values[0][0] || 0;
     }
 
-    setCadastroRev(rev) {
-        localStorage.setItem('app3_cadastro_rev', String(Math.max(0, Number(rev) || 0)));
+    aplicarLoteCadastroSincronizado({ confirmados, roteiros, result }) {
+        const revisao = result.hasMore ? result.cursor : result.rev;
+        if (!Number.isSafeInteger(revisao) || revisao < 0) throw new Error('Revisão de cadastro inválida.');
+        return this._mutate(() => {
+            this.db.run('BEGIN');
+            this._marcarCadastroEnviado({ pontos: confirmados, roteiros });
+            const conflitos = this._aplicarCadastroRemoto(result.conflitos, true);
+            const recebidos = this._aplicarCadastroRemoto(result, false);
+            if (Array.isArray(result.canonicos)) this._aplicarCadastroRemoto({ pontos: result.canonicos }, false);
+            this.db.run('INSERT OR REPLACE INTO cadastro_sync_cursor (id, revisao) VALUES (1, ?)', [revisao]);
+            this.db.run('COMMIT');
+            return { conflitos, recebidos };
+        });
     }
 
     _roteiroChave(roteiroId) {
@@ -1032,7 +1229,7 @@ class AppDatabase {
 
     // Marca como enviado o horário exato que foi ao GAS: se o registro foi
     // editado de novo durante o envio, continua pendente.
-    marcarCadastroEnviado({ pontos = [], roteiros = [] }) {
+    _marcarCadastroEnviado({ pontos = [], roteiros = [] }) {
         pontos.forEach(p => {
             if (p.excluido) {
                 this.db.run('UPDATE cliente_excluido SET enviado_em = ? WHERE id_rota = ? AND excluido_em <= ?',
@@ -1044,18 +1241,15 @@ class AppDatabase {
         roteiros.forEach(r => {
             this.db.run('UPDATE roteiros SET enviado_em = ? WHERE COALESCE(chave, nome) = ?', [r.editado_em, r.chave]);
         });
-        this.save();
     }
 
     // Aplica registros vindos do GAS. Sem `forcar`, uma edição local mais nova
     // que a remota é mantida (ela será enviada na próxima rodada); com `forcar`
     // (conflitos que o GAS decidiu a favor do servidor) a versão remota vale.
-    aplicarCadastroRemoto({ pontos = [], roteiros = [] }, { forcar = false } = {}) {
+    _aplicarCadastroRemoto({ pontos = [], roteiros = [] }, forcar) {
         const resumo = { roteiros: 0, pontos: 0, excluidos: 0, ignorados: 0, avisos: [] };
-        this._persistAtomic(() => {
-            roteiros.forEach(r => this._aplicarRoteiroRemoto(r, forcar, resumo));
-            pontos.forEach(p => this._aplicarPontoRemoto(p, forcar, resumo));
-        });
+        roteiros.forEach(r => this._aplicarRoteiroRemoto(r, forcar, resumo));
+        pontos.forEach(p => this._aplicarPontoRemoto(p, forcar, resumo));
         return resumo;
     }
 
@@ -1197,7 +1391,7 @@ class AppDatabase {
             throw new Error(`Já existe um roteiro chamado "${novoNome}".`);
         }
         const agora = new Date().toISOString();
-        this._persistAtomic(() => {
+        this._mutate(() => {
             this.db.run('UPDATE roteiros SET nome = ?, tipo_residuo = ?, editado_em = ?, chave = COALESCE(chave, ?) WHERE id = ?',
                 [novoNome, novoTipo, agora, atual.nome, atual.id]);
             if (novoNome !== atual.nome) {
@@ -1217,13 +1411,8 @@ class AppDatabase {
         return Math.floor(Number.isFinite(max) ? max : 0) + 1;
     }
 
-    // Pontos criados no app recebem ids "APP-n", que nunca colidem com os ids
-    // numéricos do Access.
     gerarIdRotaApp() {
-        const res = this.db.exec(
-            "SELECT MAX(CAST(SUBSTR(id_rota, 5) AS INTEGER)) FROM clientes WHERE id_rota LIKE 'APP-%'");
-        const max = res.length ? Number(res[0].values[0][0]) : 0;
-        return `APP-${(Number.isFinite(max) ? max : 0) + 1}`;
+        return `APP-${newUuid()}`;
     }
 
     criarPonto({ idRota, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiroId, ordem, ativo = true, pj_id, endereco_proprio = false }) {
@@ -1253,7 +1442,7 @@ class AppDatabase {
         if (coletas.length && Number(coletas[0].values[0][0]) > 0) {
             throw new Error('Este ponto já tem coletas registradas. Inative-o em vez de excluir.');
         }
-        this._persistAtomic(() => {
+        this._mutate(() => {
             this.db.run('DELETE FROM roteiro_change_outbox WHERE id_rota = ? AND sent_at IS NULL', [id]);
             this.db.run('DELETE FROM clientes WHERE id_rota = ?', [id]);
             this.db.run('INSERT OR REPLACE INTO cliente_excluido (id_rota, excluido_em) VALUES (?, ?)',
@@ -1963,10 +2152,10 @@ class AppDatabase {
         });
     }
 
-    completeWhatsappCampaign(campaignId, completedAt) {
+    async completeWhatsappCampaign(campaignId, completedAt) {
         const normalizedId = this._requireWhatsappId(campaignId, 'ID da campanha');
         const normalizedCompletedAt = this._requireWhatsappTimestamp(completedAt, 'Data de conclusão');
-        this._persistAtomic(() => {
+        await this._persistAtomic(() => {
             const campaigns = this._queryRows(
                 "SELECT campaign_id FROM whatsapp_campaigns WHERE campaign_id = ? AND status = 'active'",
                 [normalizedId]
@@ -2080,7 +2269,7 @@ class AppDatabase {
 
     // --- Coletas ---
     addColeta(coleta) {
-        return this._persistAtomic(() => this._insertColeta(coleta));
+        return this._mutate(() => this._insertColeta(coleta));
     }
 
     _validateColeta(coleta) {
@@ -2148,7 +2337,7 @@ class AppDatabase {
                 throw new Error('Operação já salva com conteúdo diferente');
             }
         } else {
-            this._persistAtomic(() => {
+            this._mutate(() => {
                 normalized.forEach(entry => {
                     if (this.db.exec('SELECT id FROM coletas WHERE sync_id = ?', [entry.sync_id]).length) {
                         throw new Error('Conflito de identificador de coleta');
@@ -2198,7 +2387,7 @@ class AppDatabase {
     }
 
     markColetasSynced(coletas) {
-        this._persistAtomic(() => {
+        this._mutate(() => {
             const syncedAt = new Date().toISOString();
             coletas.forEach(coleta => {
                 const current = this.db.exec('SELECT sync_id FROM coletas WHERE id = ?', [coleta.id]);
@@ -2216,7 +2405,7 @@ class AppDatabase {
         const existing = row[0].values[0][0];
         if (existing) return existing;
         const syncId = this._newChangeId();
-        this._persistAtomic(() => {
+        this._mutate(() => {
             this.db.run('UPDATE coletas SET sync_id = ? WHERE id = ?', [syncId, id]);
         });
         return syncId;

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { fakeIndexedDB, originLocks } = require('./helpers/browser-env.cjs');
 process.env.TZ = 'America/Sao_Paulo';
 
 async function dashboard(overrides = {}, now = '2026-09-17T15:00:00Z') {
@@ -19,6 +20,7 @@ async function dashboard(overrides = {}, now = '2026-09-17T15:00:00Z') {
       getElementById(id) { assert.ok(ids.has(id), `Elemento ausente no HTML: ${id}`); if (!els.has(id)) els.set(id, { textContent: '', innerHTML: '', value: '', style: {}, handlers: {}, classList: { add() {}, remove() {} }, addEventListener(event, fn) { this.handlers[event] = fn; } }); return els.get(id); }
     },
     localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: k => storage.delete(k) },
+    indexedDB: fakeIndexedDB(), navigator: { locks: originLocks() },
     initSqlJs: () => require('../vendor/sql-wasm.js')({ locateFile: file => path.resolve('vendor', file) }),
     getLastRoteirosDriveSyncLabel: () => 'Hoje',
     checkAndImportRoteiros: async () => ({ checked: true, updated: false }),

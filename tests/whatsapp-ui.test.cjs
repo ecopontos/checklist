@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { fakeIndexedDB, originLocks } = require('./helpers/browser-env.cjs');
 const html = fs.readFileSync('whatsapp-sender.html', 'utf8');
 const phones = [
   { slot: 1, exibicao: '(48) 99999-0000', digits: '5548999990000' },
@@ -16,7 +17,7 @@ function campaign() {
       coletaData: occurrence.data, message: `Mensagem congelada ${n}`, phones })) };
 }
 async function setup({ active = false, remote = { ok: true, data: [occurrence] },
-  storage = new Map(), contactDirectory = null, driveReader = null, sharedReader = null } = {}) {
+  storage = new Map(), idb = fakeIndexedDB(), contactDirectory = null, driveReader = null, sharedReader = null } = {}) {
   assert.ok(fs.existsSync('whatsapp-sender.js'), 'o módulo externo da fila deve existir');
   // O config.js versionado NÃO traz URL do GAS embarcada (decisão de 2026-10-06,
   // repo público). Aparelho real configura pela tela Admin (localStorage); o
@@ -27,8 +28,14 @@ async function setup({ active = false, remote = { ok: true, data: [occurrence] }
     id, textContent: '', innerHTML: '', value: '', hidden: false, disabled: false,
     classList: { toggle() {} }, setAttribute() {}, focus() {}
   }]));
+  const notices = [];
   const document = { readyState: 'loading', getElementById: id => elements.get(id),
-    addEventListener() {}, querySelectorAll: () => [] };
+    addEventListener() {}, querySelectorAll: () => [],
+    body: { append: node => notices.push(node), appendChild() {}, removeChild() {} },
+    createElement: () => ({
+      style: {}, setAttribute() {}, append() {}, addEventListener() {},
+      remove() { const i = notices.indexOf(this); if (i >= 0) notices.splice(i, 1); }
+    }) };
   let failPersistence = false;
   let remoteCalls = 0;
   let h_lastRemoteUrl;
@@ -37,8 +44,10 @@ async function setup({ active = false, remote = { ok: true, data: [occurrence] }
   const exported = [];
   const opened = [];
   const window = {
+    addEventListener() {},
     openWhatsappUrl: async url => { opened.push(url); } };
   const context = vm.createContext({ console, window, document,
+    indexedDB: idb, navigator: { locks: originLocks() },
     Uint8Array, TextEncoder, TextDecoder, atob, AbortController, setTimeout, clearTimeout,
     crypto: require('node:crypto').webcrypto,
     localStorage: { getItem: key => storage.get(key) ?? null, removeItem: key => storage.delete(key),
@@ -82,7 +91,7 @@ async function setup({ active = false, remote = { ok: true, data: [occurrence] }
     logradouro: 'Rua A', 'Número': '1', Complemento: '', CEP: '88000000', roteiro_id: 1, Ordem: 1,
     Telefone1: phones[0].digits, Telefone2: phones[1].digits });
   if (contactDirectory) db.getWhatsappContactDirectory = () => contactDirectory;
-  if (active) db.createWhatsappCampaign(campaign());
+  if (active) await db.createWhatsappCampaign(campaign());
   vm.runInContext(fs.readFileSync('instance-identity.js', 'utf8').replace(/^export /gm, ''), context);
   vm.runInContext(fs.readFileSync('google-sync.js', 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''), context);
@@ -90,9 +99,9 @@ async function setup({ active = false, remote = { ok: true, data: [occurrence] }
   vm.runInContext(fs.readFileSync('whatsapp-sender.js', 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/export /g, ''), context);
   elements.get('campaignMessage').value = 'Olá {nome}: {intercorrencia} em {data} ({residuo})';
-  return { window, db, elements, opened, exported, storage, remoteCalls: () => remoteCalls,
+  return { window, db, elements, opened, exported, storage, idb, remoteCalls: () => remoteCalls,
     importCalls: () => importCalls, setDriveReader: value => { driveReader = value; },
-    setRemote: value => { remote = value; }, fail: value => { failPersistence = value; },
+    setRemote: value => { remote = value; }, fail: value => { failPersistence = value; idb.setFailWrites(value); },
     get lastRemoteUrl() { return h_lastRemoteUrl; } };
 }
 test('estrutura da fila, histórico e delegação externa', () => {
@@ -224,7 +233,7 @@ test('retoma opened com telefone original, mesmo após mudança na fonte e no ca
   const h = await setup({ active: true, remote: { ok: true, data: [
     { ...occurrence, cliente: 'Cliente alterado', intercorrencia: 'Ocorrência alterada' }
   ] } });
-  h.db.transitionWhatsappCampaignItem('item-1', 'opened', {
+  await h.db.transitionWhatsappCampaignItem('item-1', 'opened', {
     phoneSlot: 2, phone: phones[1].digits, at: '2026-09-18T12:01:00Z'
   });
   h.db.db.run("UPDATE clientes SET cliente = 'Novo nome', telefone2 = '5548999999999'");
@@ -264,6 +273,7 @@ test('controller abre, recarrega, confirma, adia, conclui e preserva campanha di
 
   const reloaded = await setup({
     storage,
+    idb: initial.idb,
     contactDirectory: directory,
     remote: { ok: false, error: 'GAS incompatível: API 11 obrigatória' }
   });
@@ -355,7 +365,7 @@ test('Pendentes inclui abertos, adiados e bloqueados; confirmação é a única 
   await h.window.openCurrentWhatsapp();
   assert.equal(h.elements.get('queuePendingCount').textContent, '3');
   assert.equal(h.elements.get('queueOpenedCount').textContent, '1');
-  const resumed = await setup({ storage: h.storage, remote });
+  const resumed = await setup({ storage: h.storage, idb: h.idb, remote });
   await resumed.window.initWhatsappSender();
   assert.equal(resumed.elements.get('queuePendingCount').textContent, '3');
   assert.equal(resumed.elements.get('queueOpenedCount').textContent, '1');
@@ -529,7 +539,7 @@ test('destinatários selecionados são agrupados pelo telefone e retomados indiv
   await h.window.openCurrentWhatsapp();
   await h.window.confirmCurrentWhatsapp();
   assert.equal(h.db.getConfirmedWhatsappOccurrenceIds().length, 0);
-  const reloaded = await setup({ storage: h.storage });
+  const reloaded = await setup({ storage: h.storage, idb: h.idb });
   await reloaded.window.initWhatsappSender();
   await reloaded.window.openCurrentWhatsapp();
   assert.match(reloaded.opened[0], /5548988880000/);
@@ -596,11 +606,11 @@ test('envio adiado retoma telefone e mensagem congelados após mudança de cadas
   await h.window.completeWhatsappCampaign();
 
   directory[0].candidates = [{ ...phones[1], candidateId: 'ana-novo', nome: 'Ana', pfId: 'ana', pjId: 'pj' }];
-  const reloaded = await setup({ storage, contactDirectory: directory, remote: { ok: false, error: 'offline' } });
+  const reloaded = await setup({ storage, idb: h.idb, contactDirectory: directory, remote: { ok: false, error: 'offline' } });
   reloaded.elements.get('campaignMessage').value = 'Outro modelo';
   await reloaded.window.initWhatsappSender();
   assert.match(reloaded.elements.get('deferredWhatsappList').innerHTML, /Ana.*99999-0000/s);
-  reloaded.db.dismissWhatsappOccurrence('occ-1', '2026-09-18T12:08:00Z');
+  await reloaded.db.dismissWhatsappOccurrence('occ-1', '2026-09-18T12:08:00Z');
   assert.equal(reloaded.db.getDeferredWhatsappItems().length, 0);
   await reloaded.window.resumeDeferredWhatsapp(original.itemId);
   assert.equal(reloaded.db.getActiveWhatsappCampaign(), null);

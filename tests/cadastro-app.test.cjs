@@ -48,19 +48,19 @@ test('reordenar ou inativar protege o ponto de ser desfeito por um CSV antigo', 
   assert.equal(Number(ponto(db, '1').ordem), 2);
 });
 
-test('novo ponto ganha id APP-n, vai para o fim do roteiro e pode ser reordenado', async () => {
+test('novo ponto ganha id APP-UUID, vai para o fim do roteiro e pode ser reordenado', async () => {
   const db = await setup();
   db.importRoteirosCsv(csv(linha(1, 'SAT01', 'A', 1), linha(2, 'SAT01', 'B', 2)));
   const rid = ponto(db, '1').roteiro_id;
   const novo = db.criarPonto({ cliente: '  Padaria   Nova ', roteiroId: rid, telefone1: '48999990000' });
-  assert.equal(novo, 'APP-1');
-  assert.equal(db.criarPonto({ cliente: 'Outro', roteiroId: rid }), 'APP-2');
-  assert.equal(ponto(db, 'APP-1').cliente, 'Padaria Nova');
-  assert.equal(Number(ponto(db, 'APP-1').ordem), 3);
-  assert.ok(ponto(db, 'APP-1').editado_em);
+  assert.match(novo, /^APP-[a-f0-9-]{36}$/i);
+  const outro = db.criarPonto({ cliente: 'Outro', roteiroId: rid });
+  assert.equal(ponto(db, novo).cliente, 'Padaria Nova');
+  assert.equal(Number(ponto(db, novo).ordem), 3);
+  assert.ok(ponto(db, novo).editado_em);
   assert.throws(() => db.criarPonto({ idRota: '1', cliente: 'X', roteiroId: rid }), /Já existe/);
   assert.throws(() => db.criarPonto({ cliente: '', roteiroId: rid }), /nome do cliente/);
-  const r = db.applyRoteiroOrder(rid, ['APP-1', '1', '2', 'APP-2']);
+  const r = db.applyRoteiroOrder(rid, [novo, '1', '2', outro]);
   assert.equal(r.count > 0, true);
   assert.equal(db.getPendingRoteiroChangesCount(), 2, 'so os pontos do Access entram na fila de sincronizacao');
 });
@@ -102,7 +102,7 @@ test('roteiro: criar, renomear com alias e tipo de residuo preservado na importa
 test('exporta o CSV legado e reimporta sem perder dados', async () => {
   const db = await setup();
   db.importRoteirosCsv(csv(linha(1, 'SAT01', '"Cliente; com ""aspas"""', 1)));
-  db.criarPonto({ cliente: 'Do app', roteiroId: ponto(db, '1').roteiro_id, logradouro: 'Rua Nova', numero: '7' });
+  const novo = db.criarPonto({ cliente: 'Do app', roteiroId: ponto(db, '1').roteiro_id, logradouro: 'Rua Nova', numero: '7' });
   const exportado = db.exportRoteirosCsv();
   assert.match(exportado, /^Fonte;idRota;Inativo;Ordem;Roteiro;Cliente;logradouro;Número;CEP;Complemento;Telefone1;Telefone2;TipoResiduo\r\n/);
   assert.match(exportado, /"Cliente; com ""aspas"""/);
@@ -111,8 +111,8 @@ test('exporta o CSV legado e reimporta sem perder dados', async () => {
   const outro = await setup();
   const r = outro.importRoteirosCsv(exportado);
   assert.equal(r.clientes, 2);
-  assert.equal(ponto(outro, 'APP-1').cliente, 'Do app');
-  assert.equal(ponto(outro, 'APP-1').logradouro, 'Rua Nova');
+  assert.equal(ponto(outro, novo).cliente, 'Do app');
+  assert.equal(ponto(outro, novo).logradouro, 'Rua Nova');
   assert.equal(ponto(outro, '1').cliente, 'Cliente; com "aspas"');
 });
 

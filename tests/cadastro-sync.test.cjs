@@ -355,3 +355,47 @@ test('resolução feita durante flush cancela sucessoras do lote seguinte', asyn
   assert.equal(envios.some(op => op.opId === 'op500'),false);
   assert.equal(d.db.listarConflitosCadastro().length,0);
 });
+
+test('retirar ponto e PJ offline confirma ambos sem conflito', async () => {
+  const gas = harness({ migrado: true }), a = await device(gas), b = await device(gas);
+  const rota = a.db.criarRoteiro('ROTA');
+  const pj = a.db.salvarEntidadeCadastro('pj', { nome: 'Empresa' });
+  const id = a.db.criarPonto({ roteiroId: rota.id, pj_id: pj.id });
+  assert.equal((await a.sync()).ok, true);
+  a.db.excluirPonto(id);
+  a.db.retirarEntidadeCadastro('pj', pj.id);
+  assert.equal((await a.clientes()).ok, true);
+  assert.equal(a.db.listarConflitosCadastro().length, 0);
+  assert.equal(a.db.listarOperacoesCadastroPendentes().length, 0);
+  assert.equal((await b.sync()).ok, true);
+  assert.equal(b.db.listarEntidadesCadastro('pj').length, 0);
+});
+
+test('dois aparelhos criam paradas offline com identidades independentes', async () => {
+  const gas = harness(), a = await device(gas), b = await device(gas);
+  const criar = (d, nome) => d.db.criarPonto({ roteiroId: d.db.criarRoteiro('SAT').id, cliente: nome });
+  const primeiro = criar(a, 'Primeiro'), segundo = criar(b, 'Segundo');
+  assert.notEqual(primeiro, segundo);
+  await a.sync(); await b.sync(); await a.sync();
+  assert.equal(ponto(a, primeiro).cliente, 'Primeiro');
+  assert.equal(ponto(a, segundo).cliente, 'Segundo');
+});
+
+test('ponto invalido de outra PJ permite confirmar retirada independente', async () => {
+  const gas = harness({ migrado: true }), a = await device(gas), b = await device(gas);
+  const rota = a.db.criarRoteiro('ROTA');
+  const pjA = a.db.salvarEntidadeCadastro('pj', { nome: 'Retirar' });
+  const pjB = a.db.salvarEntidadeCadastro('pj', { nome: 'Manter' });
+  const primeiro = a.db.criarPonto({ roteiroId: rota.id, pj_id: pjA.id });
+  const segundo = a.db.criarPonto({ roteiroId: rota.id, pj_id: pjB.id });
+  assert.equal((await a.sync()).ok, true);
+  a.db.excluirPonto(primeiro);
+  a.db.retirarEntidadeCadastro('pj', pjA.id);
+  a.db.db.run('UPDATE clientes SET ordem=1000001, enviado_em=NULL WHERE id_rota=?', [segundo]);
+  assert.equal((await a.sync()).ok, false);
+  assert.equal(a.db.getCadastroPendente().pontos[0].id_rota, segundo);
+  assert.equal(a.db.listarOperacoesCadastroPendentes().length, 0);
+  assert.equal(a.db.listarConflitosCadastro().length, 0);
+  assert.equal((await b.sync()).ok, true);
+  assert.deepEqual(Array.from(b.db.listarEntidadesCadastro('pj'), p => p.nome), ['Manter']);
+});

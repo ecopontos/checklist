@@ -25,6 +25,7 @@
 - O app é instalável como PWA quando servido por HTTPS (ou `localhost`): `manifest.webmanifest`, ícones em `icons/` e o service worker `sw.js`, registrado por `pwa.js` em todas as páginas. No Tauri o service worker não é registrado.
 - O `sw.js` guarda todo o app no cache para uso offline. **A cada release, atualize `VERSION` em `sw.js` junto com o `package.json`** — é isso que faz os PWAs instalados baixarem a versão nova (o `npm test` acusa se as versões divergirem ou se um arquivo novo ficar fora do `PRECACHE`).
 - O banco local fica no IndexedDB (`satelite-checklist` → `kv` → `app3_db`), sem o limite de ~5 MB do localStorage. Na primeira abertura o banco antigo do localStorage é migrado automaticamente. O estado anterior a essa mudança está registrado em `docs/PRE-PWA.md`.
+- Na atualização para a versão 1.8.4, salve o trabalho e feche as abas e janelas antigas antes de recarregar o aplicativo. A migração do IndexedDB preserva o banco e aguarda as conexões da versão anterior. Se uma cópia antiga for reaberta após a migração e gravar no localStorage, a versão atual preservará esse banco como backup no IndexedDB na próxima abertura. Os dados desse backup exigem recuperação manual.
 
 ## Cadastro editado no app
 

@@ -228,3 +228,20 @@ test('bloqueia a perda de parada ativa ao omitir uma PJ incompleta e mantém ví
     assert.equal(lote.relatorio.totais.pfs.pendentes, 1);
     assert.equal(lote.relatorio.totais.vinculos.pendentes, 3);
 });
+
+test('extrai o cursor do backup e combina com o maior cursor legado informado', () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const { retratarBanco } = require('../legado/retratar-operacao.cjs');
+    const db = new DatabaseSync(':memory:');
+    try {
+        db.exec('CREATE TABLE clientes (id_rota TEXT); CREATE TABLE roteiros (id INTEGER, nome TEXT)');
+        assert.throws(() => retratarBanco(db), /cursor/i);
+        assert.equal(retratarBanco(db, 8).revisaoCadastroBase, 8);
+        db.exec('CREATE TABLE cadastro_sync_cursor (id INTEGER, revisao INTEGER)');
+        assert.equal(retratarBanco(db).revisaoCadastroBase, 0);
+        db.exec('INSERT INTO cadastro_sync_cursor VALUES (1, 42)');
+        assert.equal(retratarBanco(db).revisaoCadastroBase, 42);
+        assert.equal(retratarBanco(db, 8).revisaoCadastroBase, 42);
+        assert.equal(retratarBanco(db, 95).revisaoCadastroBase, 95);
+    } finally { db.close(); }
+});

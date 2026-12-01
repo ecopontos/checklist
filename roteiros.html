@@ -595,7 +595,7 @@
     <script src="vendor/sql-wasm.js"></script>
     <script type="module">
         import db, { idRotaValido } from './database.js';
-        import { getGasUrl, syncPendingRoteiroChanges, syncPendingClienteChanges, syncCadastro } from './google-sync.js';
+        import { getGasUrl, syncPendingRoteiroChanges, syncPendingClienteChanges, syncCadastro, syncNovidadesRoteiro } from './google-sync.js';
         import { buscarPessoas, camposPontoComPj, dadosDoPontoMudaram, pontoTemEnderecoProprio, rotuloPessoa } from './clientes.js';
 
         const urlCadastro = getGasUrl();
@@ -1104,16 +1104,32 @@
             document.getElementById('editModal').style.display = 'flex';
         };
 
-        window.printChecklist = () => {
+        window.printChecklist = async () => {
             const routeId = document.getElementById('routeFilter').value;
             if (!routeId) {
                 alert('Selecione um roteiro no filtro para imprimir o checklist.');
                 return;
             }
-            if (window.__TAURI_INTERNALS__) {
-                db.flush().finally(() => { window.location.href = `imprimir.html?id=${routeId}`; });
-            } else {
-                window.open(`imprimir.html?id=${routeId}`, '_blank');
+            const printUrl = new URL('imprimir.html', location.href);
+            printUrl.searchParams.set('id', routeId);
+            const desktop = Boolean(window.__TAURI_INTERNALS__);
+            const printWindow = desktop ? null : window.open('', '_blank');
+            if (!desktop && !printWindow) {
+                alert('Permita que o navegador abra a janela de impressão.');
+                return;
+            }
+            try {
+                if (printWindow) {
+                    printWindow.document.body.textContent = 'Preparando o checklist para impressão…';
+                    const result = await syncNovidadesRoteiro(db, routeId);
+                    printUrl.searchParams.set('novidades', result.ok ? 'atualizadas' : 'pendentes');
+                }
+                await db.flush({ exigirPersistencia: true });
+                if (printWindow) printWindow.location.replace(printUrl.href);
+                else window.location.href = printUrl.href;
+            } catch (error) {
+                printWindow?.close();
+                alert(`Não foi possível preparar o checklist para impressão: ${error.message}`);
             }
         };
 

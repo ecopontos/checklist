@@ -161,10 +161,10 @@
         async function init() {
             try {
                 console.log("Iniciando carregamento do banco para impressão...");
-                await db.init();
-                
                 const urlParams = new URLSearchParams(window.location.search);
                 const routeId = urlParams.get('id');
+                const novidadesPreparadas = urlParams.get('novidades');
+                await db.init({ somenteLeitura: novidadesPreparadas !== null });
                 
                 if (!routeId) {
                     showError("ID do roteiro não fornecido.");
@@ -172,7 +172,9 @@
                 }
 
                 console.log("Buscando dados para o Roteiro ID:", routeId);
-                const syncNovidades = await syncNovidadesRoteiro(db, routeId);
+                const syncNovidades = novidadesPreparadas === null
+                    ? await syncNovidadesRoteiro(db, routeId)
+                    : { ok: novidadesPreparadas === 'atualizadas' };
                 document.getElementById('novidades-status').textContent = syncNovidades.ok
                     ? 'Inclusões atualizadas.' : `Novidades: ${syncNovidades.error || 'sincronização pendente'}. Exibindo dados disponíveis neste aparelho.`;
                 const pontos = db.getClientesByRoteiro(routeId).filter(ponto => ponto.ativo);

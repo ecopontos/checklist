@@ -4,13 +4,19 @@ const { destinoForaDoGit, lerJson } = require('./conciliar-cadastro.cjs');
 const EPOCA = '1970-01-01T00:00:00.000Z';
 
 function retratarBanco(db, revisaoCadastroBase) {
-    if (!Number.isSafeInteger(revisaoCadastroBase) || revisaoCadastroBase < 0) {
-        throw new Error('Informe o cursor de cadastro do perfil do qual o banco foi exportado.');
-    }
     const tabelas = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => r.name));
     const ler = (tabela, ordem) => tabelas.has(tabela) ?
         db.prepare('SELECT * FROM ' + tabela + ' ORDER BY ' + ordem).all() : [];
     if (!tabelas.has('clientes') || !tabelas.has('roteiros')) throw new Error('Backup do app incompatível.');
+    const cursorBackup = tabelas.has('cadastro_sync_cursor')
+        ? (db.prepare('SELECT MAX(revisao) AS revisao FROM cadastro_sync_cursor').get().revisao ?? 0)
+        : null;
+    const cursorInformado = Number.isSafeInteger(revisaoCadastroBase) && revisaoCadastroBase >= 0
+        ? revisaoCadastroBase : null;
+    if (cursorBackup === null && cursorInformado === null) {
+        throw new Error('Informe o cursor de cadastro do perfil do qual o banco foi exportado.');
+    }
+    const revisaoBase = Math.max(cursorBackup ?? 0, cursorInformado ?? 0);
     const aliases = ler('roteiro_alias', 'nome_origem');
     const porId = new Map(ler('roteiros', 'id').map(r => [r.id, r.chave || r.nome]));
     const roteiros = ler('roteiros', 'nome').map(r => ({
@@ -42,7 +48,7 @@ function retratarBanco(db, revisaoCadastroBase) {
     const revisaoNovidadesBase = [...novidades, ...ler('novidades_revisoes', 'roteiro_chave')]
         .reduce((max, r) => Math.max(max, r.rev || 0), 0);
     return {
-        revisaoCadastroBase, revisaoNovidadesBase,
+        revisaoCadastroBase: revisaoBase, revisaoNovidadesBase,
         pjs: ler('cadastro_pj', 'id'), pfs: ler('cadastro_pf', 'id'), vinculos: ler('cadastro_vinculo', 'id'),
         pontos: [...pontos.values()].sort((a, b) => a.id_rota < b.id_rota ? -1 : a.id_rota > b.id_rota ? 1 : 0),
         roteiros, novidades
