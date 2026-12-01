@@ -23,12 +23,13 @@ function ambiente({ props = { SPREADSHEET_ID: 'ss-teste', AMBIENTE_TESTE: 'sim' 
   const saida = value => ({ value, getContent: () => value, setMimeType() { return this; } });
   const logs = [];
   const context = vm.createContext({ console, JSON, Date, Number, String, Boolean, Array, Object, Math, isFinite, isNaN, RegExp, Error,
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => properties.get(k) ?? null, setProperty: (k, v) => properties.set(k, String(v)) }) },
-    SpreadsheetApp: { openById: () => spreadsheet },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => properties.get(k) ?? null, setProperty: (k, v) => properties.set(k, String(v)),
+      setProperties: obj => Object.entries(obj).forEach(([k, v]) => properties.set(k, String(v))) }) },
+    SpreadsheetApp: { openById: () => spreadsheet, flush() {} },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     CacheService: { getScriptCache: () => ({ get: () => null, put() {} }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: saida },
-    Utilities: { getUuid: () => require('node:crypto').randomUUID(), newBlob: (texto, tipo, nome) => ({ texto, tipo, nome }),
+    Utilities: { DigestAlgorithm: { SHA_256: 'sha256' }, computeDigest: (alg, text) => [...require('node:crypto').createHash(alg).update(text).digest()], getUuid: () => require('node:crypto').randomUUID(), newBlob: (texto, tipo, nome) => ({ texto, tipo, nome }),
       // Só o formato 'yyyy-MM-dd' é usado pelo GAS nas coletas.
       formatDate: date => new Date(date).toISOString().slice(0, 10) },
     DriveApp: { createFolder: () => novaPasta(), getFolderById: id => { if (!folders.has(id)) throw new Error('pasta inexistente'); return folders.get(id); },

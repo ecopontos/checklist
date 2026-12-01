@@ -33,6 +33,11 @@ class Sheet {
   appendRow(row) { this.rows.push(row); }
   getRange(r, c, rs = 1, cs = 1) { return new Range(this, r, c, rs, cs); }
   getLastRow() { return this.rows.length; }
+  getDataRange() { return this.getRange(1, 1, this.rows.length, this.rows[0]?.length ?? 1); }
+  getMaxRows() { return this.maxRows ?? 1000; }
+  getMaxColumns() { return this.maxColumns ?? 26; }
+  insertColumnsAfter(pos, count) { this.maxColumns = this.getMaxColumns() + count; }
+  insertRowsAfter(pos, count) { this.maxRows = this.getMaxRows() + count; }
   getDataRange() { return new Range(this, 1, 1, this.rows.length || 1, this.getLastColumn() || 1); }
   getLastColumn() { return this.rows.reduce((m, r) => Math.max(m, r.length), 0); }
   setFrozenRows() {}
