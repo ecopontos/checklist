@@ -45,6 +45,7 @@ function compararAbasLegadas(access, legado, relatar) {
         const originais = new Map((access[grupo] ?? []).map(r => [texto(r[pk]), r]));
         const encontrados = new Set();
         for (const [indice, row] of legado[grupo].entries()) {
+            if (grupo === 'pjs' && !texto(row?.idPJ) && texto(row?.idPF)) continue;
             const camposAusentes = verificaveis.filter(c => !Object.hasOwn(row ?? {}, c));
             if (camposAusentes.length) {
                 relatar('retrato_legado_linha_incompleta', { grupo, linha: indice + 2, campos: camposAusentes });
@@ -74,6 +75,36 @@ function compararAbasLegadas(access, legado, relatar) {
             });
         }
     }
+    // Espécie PF dentro de shtClientes: compara idPF contra tblPFisicas (nome em
+    // "Nome", sem coluna Inativo) e aponta PF do Access ausentes da planilha.
+    if (Array.isArray(legado?.pjs) && Array.isArray(legado.cabecalhos?.pjs)) {
+        const colunasPF = {
+            Cliente: ['Nome'], Telefone1: ['Telefone1', 'Telefone'], Telefone2: ['Telefone2', 'Telefone 2'],
+            CEP: ['CEP'], Número: ['Número'], Complemento: ['Complemento']
+        };
+        const originais = new Map((access.pfs ?? []).map(r => [texto(r.idPF), r]));
+        const encontrados = new Set();
+        for (const [indice, row] of legado.pjs.entries()) {
+            const idPF = texto(row?.idPF);
+            if (texto(row?.idPJ) || !idPF) continue;
+            const detalhe = { grupo: 'pfs', id: idPF, linha: indice + 2, id_unico2: texto(row.idUnico2) };
+            const original = originais.get(idPF);
+            if (!original || encontrados.has(idPF)) {
+                relatar('registro_legado_sem_correspondencia_unica', { ...detalhe, impeditiva: true, chave_decisao: 'linha:' + detalhe.linha });
+                continue;
+            }
+            encontrados.add(idPF);
+            const campos = Object.entries(colunasPF).filter(([campo, aliases]) => {
+                if (!Object.hasOwn(row, campo)) return false;
+                const valorAccess = aliases.map(c => original[c]).find(v => v !== undefined);
+                return texto(valorAccess) !== texto(row[campo]);
+            }).map(([campo]) => campo);
+            if (campos.length) relatar('diferenca_abas_legadas', { ...detalhe, campos, impeditiva: true, chave_decisao: idPF });
+        }
+        for (const [id] of originais) {
+            if (!encontrados.has(id)) relatar('registro_access_sem_linha_na_aba', { grupo: 'pfs', id, impeditiva: false, chave_decisao: id });
+        }
+    }
     return ausentes;
 }
 
@@ -82,14 +113,17 @@ function verificarDecisoesLegado(pendencias, confirmado, mapa, cadastro, carga) 
         pontos: { idPJ: 'pj_id', idRoteiro: 'roteiro', Ordem: 'ordem', Inativo: 'ativo' },
         pjs: { Cliente: 'nome', Telefone1: 'telefone1', Telefone2: 'telefone2', CEP: 'cep', Logradouro: 'logradouro',
             logradouro: 'logradouro', Número: 'numero', Complemento: 'complemento', Inativo: 'ativo' },
+        pfs: { Cliente: 'nome', Telefone1: 'telefone1', Telefone2: 'telefone2', CEP: 'cep',
+            Número: 'numero', Complemento: 'complemento' },
         roteiros: { Roteiro: 'nome', 'Tipo de Resíduo': 'tipo_residuo' }
     };
     const indices = {
         pontos: new Map(carga.pontos.map(p => [p.id_rota, p])),
         pjs: new Map(cadastro.pjs.map(p => [p.id, p])),
+        pfs: new Map(cadastro.pfs.map(p => [p.id, p])),
         roteiros: new Map(carga.roteiros.map(r => [r.chave, r]))
     };
-    const decisoes = { pontos: {}, pjs: {}, roteiros: {} };
+    const decisoes = { pontos: {}, pjs: {}, pfs: {}, roteiros: {} };
     let bloqueios = 0;
     for (const d of pendencias.filter(p => p.impeditiva)) {
         const grupo = confirmado.decisoesLegado?.[d.grupo];
@@ -114,29 +148,38 @@ function verificarDecisoesLegado(pendencias, confirmado, mapa, cadastro, carga) 
     return bloqueios;
 }
 
-function verificarUuidsLegados(legado, mapa, cadastro, relatar) {
+function verificarUuidsLegados(legado, mapa, cadastro, relatar, confirmado = {}) {
     if (!Array.isArray(legado?.pjs)) return 0;
-    const cadastros = new Map(cadastro.pjs.map(p => [p.id, p]));
+    const entidadesCadastro = [...cadastro.pjs, ...cadastro.pfs];
+    const cadastros = new Map(entidadesCadastro.map(p => [p.id, p]));
     const donos = new Map();
     const linhaPorUuid = new Map();
     function adicionar(m, chave, valor) {
         if (!m.has(chave)) m.set(chave, new Set());
         m.get(chave).add(valor);
     }
-    for (const p of cadastro.pjs) {
+    for (const p of entidadesCadastro) {
         for (const id of [p.id, p.id_unico2]) {
             if (uuid.test(id ?? '')) adicionar(donos, id.toLowerCase(), p.id);
         }
     }
+    // shtClientes combina PJ e PF: cada linha preserva o UUID contra o cadastro
+    // da sua espécie (idPJ → pjs, senão idPF → pfs).
     const linhas = legado.pjs.flatMap((r, i) => {
         const id_unico2 = texto(r?.idUnico2);
         if (!uuid.test(id_unico2)) return [];
-        const id = texto(r.idPJ);
-        const grupo = mapa.decisoesLegado.pjs;
+        const tipo = texto(r.idPJ) ? 'pjs' : (texto(r.idPF) ? 'pfs' : 'pjs');
+        const id = texto(r.idPJ) || texto(r.idPF);
+        const grupo = mapa.decisoesLegado[tipo] ?? {};
         const chave = 'linha:' + (i + 2);
         const decisao = Object.hasOwn(grupo, chave) ? grupo[chave] : null;
-        if (decisao?.excluir === true) return [];
-        const pj_id = texto(decisao?.id) || (Object.hasOwn(mapa.pjs, id) ? mapa.pjs[id] : '');
+        // Exclusão deliberada (do confirmado) dispensa a preservação do UUID da linha,
+        // pela chave da linha OU pela chave legada (idPJ/idPF). Cobre registros-lixo
+        // (nome vazio no Access) cujo cliente permanece na planilha/app.
+        const grupoConf = confirmado.decisoesLegado?.[tipo] ?? {};
+        const excConf = (Object.hasOwn(grupoConf, chave) ? grupoConf[chave] : null) ?? (Object.hasOwn(grupoConf, id) ? grupoConf[id] : null);
+        if (decisao?.excluir === true || (excConf?.excluir === true && texto(excConf.justificativa))) return [];
+        const pj_id = texto(decisao?.id) || (Object.hasOwn(mapa[tipo], id) ? mapa[tipo][id] : '');
         adicionar(linhaPorUuid, id_unico2.toLowerCase(), id || chave);
         return [{ id, linha: i + 2, id_unico2, pj_id }];
     });
@@ -206,7 +249,7 @@ function conciliar(access, operacional = {}, confirmado = {}) {
         const existentes = indexar(operacional[grupo], 'id', grupo);
         const saida = new Map([...existentes].map(([id, item]) => [id, {
             ...basico, ...item, id,
-            ...(grupo === 'pjs' && uuid.test(id) ? { id_unico2: texto(item.id_unico2) || id } : {})
+            ...((grupo === 'pjs' || grupo === 'pfs') && uuid.test(id) ? { id_unico2: texto(item.id_unico2) || id } : {})
         }]));
         const alegados = new Map();
         const idsUsados = new Set();
@@ -240,7 +283,7 @@ function conciliar(access, operacional = {}, confirmado = {}) {
             Object.defineProperty(mapa[grupo], legado, { value: id, enumerable: true });
             saida.set(id, {
                 ...basico, ...dados, ...atual, id, [campoOrigem]: legado,
-                ...(grupo === 'pjs' && uuid.test(id) ? { id_unico2: texto(atual?.id_unico2) || id } : {})
+                ...((grupo === 'pjs' || grupo === 'pfs') && uuid.test(id) ? { id_unico2: texto(atual?.id_unico2) || id } : {})
             });
             importados++;
         }
@@ -322,6 +365,13 @@ function conciliar(access, operacional = {}, confirmado = {}) {
     const pontos = new Map(indexPontosOperacionais);
     const pontosAccess = indexar(access.pontos, 'idRota', 'pontos');
     const impedimentosCadastro = new Set();
+    // Exclusão deliberada e justificada tira a parada do roteiro sem bloquear: a
+    // identidade já está ausente/inativa (requisito da exclusão); o cliente ativo
+    // permanece no cadastro por conta própria (entidades importa todos).
+    const exclusaoAprovadaPonto = id_rota => {
+        const d = confirmado.decisoesLegado?.pontos?.[texto(id_rota)];
+        return Boolean(d && d.excluir === true && texto(d.justificativa));
+    };
     let rotasImportadas = 0;
     for (const [id_rota, row] of pontosAccess) {
         const atual = pontos.get(id_rota);
@@ -332,7 +382,7 @@ function conciliar(access, operacional = {}, confirmado = {}) {
         const endereco = enderecosPJ.get(legado);
         if (!pj || !roteiro) relatar('rota_sem_pj_ou_roteiro', { id_rota, idPJ: legado, idRoteiro: texto(row.idRoteiro) });
         if ((!pj || !roteiro) && !atual) {
-            if (!inativo(row.Inativo)) {
+            if (!inativo(row.Inativo) && !exclusaoAprovadaPonto(id_rota)) {
                 impedimentosCadastro.add(id_rota);
                 relatar('parada_ativa_omitida', { id_rota });
             }
@@ -386,6 +436,7 @@ function conciliar(access, operacional = {}, confirmado = {}) {
                     }
                 }
             }
+            if (exclusaoAprovadaPonto(resultado.id_rota)) { resultado.excluido = 1; resultado.ativo = 0; return resultado; }
             const pj = pjs.get(resultado.pj_id);
             if (!pj || (!inativo(p.excluido) && ![0, '0', false].includes(p.ativo) && !pj.ativo)) {
                 if (!inativo(p.excluido) || resultado.pj_id) impedimentosCadastro.add(resultado.id_rota);
@@ -405,7 +456,7 @@ function conciliar(access, operacional = {}, confirmado = {}) {
         vinculos: valores(vinculos, 'id'), recibos: operacional.recibos ?? []
     };
     const bloqueiosLegado = abasAusentes + verificarDecisoesLegado(pendencias, confirmado, mapa, cadastro, carga) +
-        verificarUuidsLegados(operacional.legado, mapa, cadastro, relatar);
+        verificarUuidsLegados(operacional.legado, mapa, cadastro, relatar, confirmado);
     const bloqueiosCadastro = impedimentosCadastro.size;
     carga.apta = bloqueiosLegado === 0 && bloqueiosCadastro === 0;
     return { cadastro, carga, mapa, relatorio: { apto: carga.apta, bloqueiosLegado, bloqueiosCadastro, totais, pendencias: pendencias.sort(comparar) } };
