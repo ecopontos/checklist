@@ -211,6 +211,33 @@ test('exige e preserva o UUID que existe somente em shtClientes', () => {
     assert.ok(conflito.relatorio.pendencias.some(p => p.codigo === 'uuid_legado_conflitante'));
 });
 
+test('exige e preserva o UUID de PF que existe somente em shtClientes', () => {
+    const extracao = { ...access, pjs: [], vinculos: [], pontos: [], pfs: [access.pfs[0]] };
+    const legado = {
+        cabecalhos: cabecalhosLegados, pontos: [], roteiros: extracao.roteiros,
+        pjs: [{ idPJ: '', idPF: 11, idUnico2: uuid, Cliente: 'Contato A', Número: '', CEP: '', Complemento: '', Telefone1: '', Telefone2: '' }]
+    };
+    const semConfirmar = conciliar(extracao, { legado });
+    assert.equal(semConfirmar.carga.apta, false);
+    assert.ok(semConfirmar.relatorio.pendencias.some(p => p.codigo === 'uuid_legado_nao_preservado'));
+    const confirmado = conciliar(extracao, { legado }, { pfs: { 11: uuid } });
+    assert.equal(confirmado.carga.apta, true);
+    assert.equal(confirmado.cadastro.pfs[0].id_unico2, uuid);
+    assert.equal(confirmado.cadastro.pfs[0].id, uuid);
+});
+
+test('detecta divergência de campo em PF entre Access e planilha', () => {
+    const extracao = { ...access, pjs: [], vinculos: [], pontos: [], pfs: [{ idPF: 11, Nome: 'Nome no Access' }] };
+    const legado = {
+        cabecalhos: cabecalhosLegados, pontos: [], roteiros: extracao.roteiros,
+        pjs: [{ idPJ: '', idPF: 11, idUnico2: uuid, Cliente: 'Nome na planilha', Número: '', CEP: '', Complemento: '', Telefone1: '', Telefone2: '' }]
+    };
+    const migracao = conciliar(extracao, { legado }, { pfs: { 11: uuid } });
+    assert.equal(migracao.carga.apta, false);
+    const dif = migracao.relatorio.pendencias.find(p => p.codigo === 'diferenca_abas_legadas' && p.grupo === 'pfs');
+    assert.deepEqual(dif.campos, ['Cliente']);
+});
+
 test('bloqueia a perda de parada ativa ao omitir uma PJ incompleta e mantém vínculos pendentes', () => {
     const dados = {
         ...access, pjs: [{ ...access.pjs[0], Cliente: '' }, access.pjs[1], access.pjs[2]],
