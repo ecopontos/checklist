@@ -211,6 +211,30 @@ test('exige e preserva o UUID que existe somente em shtClientes', () => {
     assert.ok(conflito.relatorio.pendencias.some(p => p.codigo === 'uuid_legado_conflitante'));
 });
 
+test('exclusão deliberada mantém a parada fora do roteiro sem bloquear o cadastro', () => {
+    const dados = {
+        roteiros: [{ idRoteiro: 1, Roteiro: 'SAT01' }],
+        pjs: [{ idPJ: 1, Cliente: 'Cliente Ativo' }, { idPJ: 5, Cliente: 'Cliente Inativo', Inativo: true }],
+        pfs: [], vinculos: [],
+        pontos: [
+            { idRota: 8, idPJ: 99, idRoteiro: 1, Ordem: 2, Inativo: false },
+            { idRota: 9, idPJ: 5, idRoteiro: 1, Ordem: 3, Inativo: false }
+        ]
+    };
+    assert.equal(conciliar(dados).relatorio.bloqueiosCadastro, 2);
+    const decisoes = { decisoesLegado: { pontos: {
+        8: { excluir: true, justificativa: 'PJ deletada: fora do roteiro' },
+        9: { excluir: true, justificativa: 'PJ inativa: fora do roteiro' }
+    } } };
+    const m = conciliar(dados, {}, decisoes);
+    assert.equal(m.relatorio.bloqueiosCadastro, 0);
+    assert.equal(m.carga.pontos.some(p => p.id_rota === '8' && !p.excluido), false);
+    const r9 = m.carga.pontos.find(p => p.id_rota === '9');
+    assert.equal(r9.excluido, 1);
+    assert.equal(r9.ativo, 0);
+    assert.ok(m.cadastro.pjs.some(p => p.nome === 'Cliente Ativo'), 'cliente ativo permanece no cadastro');
+});
+
 test('bloqueia a perda de parada ativa ao omitir uma PJ incompleta e mantém vínculos pendentes', () => {
     const dados = {
         ...access, pjs: [{ ...access.pjs[0], Cliente: '' }, access.pjs[1], access.pjs[2]],

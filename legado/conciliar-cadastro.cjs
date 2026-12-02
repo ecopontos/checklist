@@ -322,6 +322,13 @@ function conciliar(access, operacional = {}, confirmado = {}) {
     const pontos = new Map(indexPontosOperacionais);
     const pontosAccess = indexar(access.pontos, 'idRota', 'pontos');
     const impedimentosCadastro = new Set();
+    // Exclusão deliberada e justificada tira a parada do roteiro sem bloquear: a
+    // identidade já está ausente/inativa (requisito da exclusão); o cliente ativo
+    // permanece no cadastro por conta própria (entidades importa todos).
+    const exclusaoAprovadaPonto = id_rota => {
+        const d = confirmado.decisoesLegado?.pontos?.[texto(id_rota)];
+        return Boolean(d && d.excluir === true && texto(d.justificativa));
+    };
     let rotasImportadas = 0;
     for (const [id_rota, row] of pontosAccess) {
         const atual = pontos.get(id_rota);
@@ -332,7 +339,7 @@ function conciliar(access, operacional = {}, confirmado = {}) {
         const endereco = enderecosPJ.get(legado);
         if (!pj || !roteiro) relatar('rota_sem_pj_ou_roteiro', { id_rota, idPJ: legado, idRoteiro: texto(row.idRoteiro) });
         if ((!pj || !roteiro) && !atual) {
-            if (!inativo(row.Inativo)) {
+            if (!inativo(row.Inativo) && !exclusaoAprovadaPonto(id_rota)) {
                 impedimentosCadastro.add(id_rota);
                 relatar('parada_ativa_omitida', { id_rota });
             }
@@ -386,6 +393,7 @@ function conciliar(access, operacional = {}, confirmado = {}) {
                     }
                 }
             }
+            if (exclusaoAprovadaPonto(resultado.id_rota)) { resultado.excluido = 1; resultado.ativo = 0; return resultado; }
             const pj = pjs.get(resultado.pj_id);
             if (!pj || (!inativo(p.excluido) && ![0, '0', false].includes(p.ativo) && !pj.ativo)) {
                 if (!inativo(p.excluido) || resultado.pj_id) impedimentosCadastro.add(resultado.id_rota);
