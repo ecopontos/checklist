@@ -211,6 +211,71 @@ test('exige e preserva o UUID que existe somente em shtClientes', () => {
     assert.ok(conflito.relatorio.pendencias.some(p => p.codigo === 'uuid_legado_conflitante'));
 });
 
+test('exige e preserva o UUID de PF que existe somente em shtClientes', () => {
+    const extracao = { ...access, pjs: [], vinculos: [], pontos: [], pfs: [access.pfs[0]] };
+    const legado = {
+        cabecalhos: cabecalhosLegados, pontos: [], roteiros: extracao.roteiros,
+        pjs: [{ idPJ: '', idPF: 11, idUnico2: uuid, Cliente: 'Contato A', Número: '', CEP: '', Complemento: '', Telefone1: '', Telefone2: '' }]
+    };
+    const semConfirmar = conciliar(extracao, { legado });
+    assert.equal(semConfirmar.carga.apta, false);
+    assert.ok(semConfirmar.relatorio.pendencias.some(p => p.codigo === 'uuid_legado_nao_preservado'));
+    const confirmado = conciliar(extracao, { legado }, { pfs: { 11: uuid } });
+    assert.equal(confirmado.carga.apta, true);
+    assert.equal(confirmado.cadastro.pfs[0].id_unico2, uuid);
+    assert.equal(confirmado.cadastro.pfs[0].id, uuid);
+});
+
+test('detecta divergência de campo em PF entre Access e planilha', () => {
+    const extracao = { ...access, pjs: [], vinculos: [], pontos: [], pfs: [{ idPF: 11, Nome: 'Nome no Access' }] };
+    const legado = {
+        cabecalhos: cabecalhosLegados, pontos: [], roteiros: extracao.roteiros,
+        pjs: [{ idPJ: '', idPF: 11, idUnico2: uuid, Cliente: 'Nome na planilha', Número: '', CEP: '', Complemento: '', Telefone1: '', Telefone2: '' }]
+    };
+    const migracao = conciliar(extracao, { legado }, { pfs: { 11: uuid } });
+    assert.equal(migracao.carga.apta, false);
+    const dif = migracao.relatorio.pendencias.find(p => p.codigo === 'diferenca_abas_legadas' && p.grupo === 'pfs');
+    assert.deepEqual(dif.campos, ['Cliente']);
+});
+
+test('exclusão deliberada mantém a parada fora do roteiro sem bloquear o cadastro', () => {
+    const dados = {
+        roteiros: [{ idRoteiro: 1, Roteiro: 'SAT01' }],
+        pjs: [{ idPJ: 1, Cliente: 'Cliente Ativo' }, { idPJ: 5, Cliente: 'Cliente Inativo', Inativo: true }],
+        pfs: [], vinculos: [],
+        pontos: [
+            { idRota: 8, idPJ: 99, idRoteiro: 1, Ordem: 2, Inativo: false },
+            { idRota: 9, idPJ: 5, idRoteiro: 1, Ordem: 3, Inativo: false }
+        ]
+    };
+    assert.equal(conciliar(dados).relatorio.bloqueiosCadastro, 2);
+    const decisoes = { decisoesLegado: { pontos: {
+        8: { excluir: true, justificativa: 'PJ deletada: fora do roteiro' },
+        9: { excluir: true, justificativa: 'PJ inativa: fora do roteiro' }
+    } } };
+    const m = conciliar(dados, {}, decisoes);
+    assert.equal(m.relatorio.bloqueiosCadastro, 0);
+    assert.equal(m.carga.pontos.some(p => p.id_rota === '8' && !p.excluido), false);
+    const r9 = m.carga.pontos.find(p => p.id_rota === '9');
+    assert.equal(r9.excluido, 1);
+    assert.equal(r9.ativo, 0);
+    assert.ok(m.cadastro.pjs.some(p => p.nome === 'Cliente Ativo'), 'cliente ativo permanece no cadastro');
+});
+
+test('exclusão por idPJ dispensa a preservação do UUID da linha (PJ sem ficha no Access)', () => {
+    const extracao = { ...access, pjs: [{ idPJ: 1, Cliente: '' }], pfs: [], vinculos: [], pontos: [] };
+    const legado = {
+        cabecalhos: cabecalhosLegados, pontos: [], roteiros: extracao.roteiros,
+        pjs: [{ idPJ: 1, idUnico2: uuid, Cliente: '', Número: '', CEP: '', Complemento: '', Telefone1: '', Telefone2: '' }]
+    };
+    const sem = conciliar(extracao, { legado });
+    assert.ok(sem.relatorio.pendencias.some(p => p.codigo === 'uuid_legado_nao_preservado'));
+    const decisoes = { decisoesLegado: { pjs: { 1: { excluir: true, justificativa: 'nome vazio no Access; cliente na planilha' } } } };
+    const com = conciliar(extracao, { legado }, decisoes);
+    assert.equal(com.relatorio.bloqueiosLegado, 0);
+    assert.ok(!com.relatorio.pendencias.some(p => p.codigo === 'uuid_legado_nao_preservado' && !p.decisao_conferida));
+});
+
 test('bloqueia a perda de parada ativa ao omitir uma PJ incompleta e mantém vínculos pendentes', () => {
     const dados = {
         ...access, pjs: [{ ...access.pjs[0], Cliente: '' }, access.pjs[1], access.pjs[2]],
