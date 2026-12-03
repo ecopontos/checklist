@@ -841,11 +841,6 @@
                 alert('O roteiro selecionado não possui pontos.');
                 return;
             }
-            if (clientes.some(cliente => !/^\d+$/.test(String(cliente.id_rota)))) {
-                alert('Este roteiro possui pontos criados somente no aplicativo. Remova-os ou cadastre-os na planilha antes de reorganizar.');
-                return;
-            }
-
             organizerState.routeId = routeId;
             organizerState.routeName = routeFilter.options[routeFilter.selectedIndex].textContent;
             organizerState.clients = new Map(clientes.map(cliente => [String(cliente.id_rota), cliente]));
@@ -873,13 +868,12 @@
         window.saveOrganizer = async () => {
             const changeCount = getOrganizerChangedIds().length;
             if (!changeCount || organizerState.saving) return;
-            if (!confirm(`Salvar a nova sequência e aplicar ${changeCount} alteração(ões) na planilha?`)) return;
+            if (!confirm(`Salvar a nova sequência do roteiro ${organizerState.routeName}?`)) return;
 
             organizerState.saving = true;
             renderOrganizer();
-            let applied;
             try {
-                applied = db.applyRoteiroOrder(organizerState.routeId, organizerState.currentIds);
+                db.applyRoteiroOrder(organizerState.routeId, organizerState.currentIds);
             } catch (error) {
                 organizerState.saving = false;
                 renderOrganizer();
@@ -901,17 +895,13 @@
                 };
             }
 
+            let mensagem = 'Nova sequência salva neste aparelho.';
             if (!syncResult.ok) {
-                alert(
-                    `${applied.count} alteração(ões) salva(s) neste aplicativo. ` +
-                    `${syncResult.pending || 0} ainda aguardam envio ao GAS: ${syncResult.error || 'erro desconhecido'}`
-                );
-            } else {
-                alert(
-                    `${applied.count} posição(ões) atualizada(s). ` +
-                    `As alterações foram enviadas ao GAS e aplicadas na planilha.`
-                );
+                mensagem += ` Alterações aguardando envio à planilha: ${syncResult.pending}. ${syncResult.error}`;
+            } else if (syncResult.count) {
+                mensagem += ` Alterações confirmadas pela integração com a planilha: ${syncResult.count}.`;
             }
+            alert(mensagem);
         };
 
         document.getElementById('organizerSearch').addEventListener('input', renderOrganizer);
