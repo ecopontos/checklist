@@ -33,3 +33,25 @@ test('o menu compartilhado inclui Clientes e a tela permite voltar aos roteiros'
 test('Clientes carrega os padrões e a configuração local antes do módulo', () => {
   assert.match(html('clientes.html'), /<script src="config\.js"><\/script>[\s\S]*?<script src="config\.local\.js"><\/script>[\s\S]*?<script type="module" src="clientes\.js"><\/script>/);
 });
+
+test('todas as paginas com menu listam os mesmos itens, na mesma ordem', () => {
+  const itens = pagina => [...html(pagina).match(/<nav class="page-nav">([\s\S]*?)<\/nav>/)[1]
+    .matchAll(/<(?:a href="([^"]+)"[^>]*|span class="active"[^>]*)>([^<]+)</g)]
+    .map(([, , rotulo]) => rotulo.trim());
+  const referencia = itens('roteiros.html');
+  assert.ok(referencia.includes('👥 Clientes') && referencia.includes('📈 Dashboard'), referencia.join(', '));
+  for (const pagina of paginasComMenu) {
+    assert.deepEqual(itens(pagina), referencia, `${pagina}: menu diferente do padrao`);
+    assert.equal((html(pagina).match(/<nav class="page-nav">[\s\S]*?<\/nav>/)[0].match(/class="active"/g) || []).length, 1, `${pagina}: deve marcar uma unica pagina ativa`);
+  }
+});
+
+test('o estilo compartilhado (ui.css) vem antes do estilo da pagina e do tema', () => {
+  for (const pagina of [...paginasComMenu, 'index.html']) {
+    const conteudo = html(pagina);
+    const ui = conteudo.indexOf('<link rel="stylesheet" href="ui.css">');
+    assert.ok(ui > 0, `${pagina}: falta ui.css`);
+    assert.ok(ui < conteudo.indexOf('<style>'), `${pagina}: ui.css deve vir antes do <style>`);
+    assert.ok(ui < conteudo.indexOf('href="theme.css"'), `${pagina}: ui.css deve vir antes de theme.css`);
+  }
+});

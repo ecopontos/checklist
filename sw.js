@@ -22,6 +22,7 @@ const PRECACHE = [
     'whatsapp-sender.html',
     'coleta-desktop.css',
     'theme.css',
+    'ui.css',
     'coleta-operation.js',
     'clientes.js',
     'coleta-sync.js',
