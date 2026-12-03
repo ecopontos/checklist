@@ -82,7 +82,6 @@
         .col-cliente { width: 180px; font-weight: bold; }
         .col-rua { width: 220px; }
         .col-num { width: 45px; text-align: center; }
-        .col-id { width: 50px; text-align: center; font-family: 'Courier New', Courier, monospace; }
         .col-media { width: 40px; text-align: center; }
         .col-qtd { width: 40px; }
         .col-prob { width: auto; }
@@ -136,7 +135,6 @@
                     <th class="col-cliente">Cliente</th>
                     <th class="col-rua">Logradouro</th>
                     <th class="col-num">№</th>
-                    <th class="col-id">ID</th>
                     <th class="col-media">Média</th>
                     <th class="col-qtd">Qtd.</th>
                     <th class="col-prob">Problema</th>
@@ -220,7 +218,6 @@
                         ['col-cliente', c.cliente || '---'],
                         ['col-rua', [c.logradouro, c.complemento].filter(Boolean).join(' - ')],
                         ['col-num', c.numero || ''],
-                        ['col-id', c.id_rota],
                         ['col-media', media],
                         ['col-qtd', ''],
                         ['col-prob', '']
