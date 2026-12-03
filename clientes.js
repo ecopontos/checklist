@@ -19,6 +19,14 @@ export function buscarPessoas(banco, tipo, busca) {
     });
 }
 
+// Encurta só a EXIBIÇÃO do idRota em listas: ids curtos (numéricos do Access)
+// ficam inteiros; ids longos (APP-<uuid>) são truncados com reticências. O id
+// original permanece íntegro onde é usado (ações, data-*, buscas).
+export function abreviarIdRota(id) {
+    const texto = String(id ?? '');
+    return texto.length > 14 ? texto.slice(0, 12) + '…' : texto;
+}
+
 export function salvarPessoa(banco, tipo, id, dados) {
     const registro = { id };
     for (const [campo] of camposPessoa) {

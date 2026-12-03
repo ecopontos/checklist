@@ -520,7 +520,7 @@
     <script type="module">
         import db, { idRotaValido } from './database.js';
         import { getGasUrl, syncPendingRoteiroChanges, syncPendingClienteChanges, syncCadastro, syncNovidadesRoteiro } from './google-sync.js';
-        import { buscarPessoas, camposPontoComPj, dadosDoPontoMudaram, pontoTemEnderecoProprio, rotuloPessoa } from './clientes.js';
+        import { buscarPessoas, camposPontoComPj, dadosDoPontoMudaram, pontoTemEnderecoProprio, rotuloPessoa, abreviarIdRota } from './clientes.js';
 
         const urlCadastro = getGasUrl();
         const chaveModoCadastro = 'app3_cadastro_migrado:' + urlCadastro;
@@ -657,7 +657,7 @@
                     const tr = document.createElement('tr');
                     tr.innerHTML = `
                         <td>${esc(row.ordem)}</td>
-                        <td style="font-family: 'JetBrains Mono'">${esc(row.id_rota)}</td>
+                        <td style="font-family: 'JetBrains Mono'" title="${esc(row.id_rota)}">${esc(abreviarIdRota(row.id_rota))}</td>
                         <td style="font-weight: 600">${esc(row.cliente)}</td>
                         <td>${esc(row.roteiro_nome)}</td>
                         <td><span class="badge ${row.ativo ? 'badge-active' : 'badge-inactive'}">${row.ativo ? 'Ativo' : 'Inativo'}</span></td>
