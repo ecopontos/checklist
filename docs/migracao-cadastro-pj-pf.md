@@ -106,3 +106,25 @@ A conferência local usou um retrato operacional vazio. A conferência em equipe
 Combine a janela com a equipe, distribua o app compatível, pause edições e drene as filas de todos os aparelhos. Gere um lote final, compare os totais e confira as pendências. Guarde em armazenamento restrito as versões do JSON, abas, banco Access, parâmetros e retrato operacional, com os hashes e o horário. Ative apenas no ambiente autorizado e confira o roteiro e o seletor do WhatsApp.
 
 Se a carga de ensaio for interrompida, execute de novo com a mesma planilha, os mesmos arquivos e as mesmas propriedades. A ativação só ocorre após a gravação das três abas. Para substituir um lote interrompido, use outro projeto e uma planilha nova. Se a conferência final falhar antes da ativação, mantenha o fluxo legado. Para retornar depois de novas gravações, pause edições, exporte as alterações desde o horário de ativação e reconcilie as alterações com a cópia de segurança. Restaure JSON, abas e configuração do mesmo ponto de controle e valide a operação com um aparelho vazio antes de reabrir as edições.
+
+## Escopo do checklist e pipeline empacotada
+
+Só os roteiros do app de checklist entram: nomes que começam com **VN, SOBI, SAT ou SV** (sem distinção de caixa; "SatEpan" conta como SAT). Os demais (RC*, RK*, RL*, RM*, RN*, RECICLE, ESCOLA-ORGANICO, Reparceiros, etc.) são de outras operações e ficam de fora. **Todos os clientes (PJ/PF/vínculos) são preservados no cadastro** para uso futuro, mesmo os sem ponto ativo. Pontos com **Ordem 0 ou em branco** eram a aba "para fora" do Access (cliente ligado ao roteiro, mas fora da ordem de coleta); no modelo novo não há meio-termo, então eles **saem do roteiro** (o cliente permanece no cadastro).
+
+O `legado/migrar-checklist.cjs` empacota a pipeline inteira (filtro de escopo, mapa de UUID `idPJ`/`idPF`→`idUnico2`, conciliação-base, decisões por política e remoção dos "para fora") e grava um lote `apto:true`:
+
+```powershell
+node legado/migrar-checklist.cjs '<pasta restrita com access.json e operacional.json>'
+# grava <pasta>/lote-final/{cadastro,carga,mapa,relatorio}.json
+```
+
+Gere o `access.json` com `exportar-cadastro.ps1` e o `operacional.json` com `retratar-operacao.cjs` (renomeie o retrato para `operacional.json`). A política das decisões é fixa: diferença de nome/campo de PJ/PF/roteiro confirma o valor do Access (inócuo; o `idPJ` é legado descartável); registro só-Access ativo é incluído; registro só-planilha, UUID sem par e parada com PJ deletada/inativa são excluídos (o cliente fica no cadastro).
+
+## Runbook da viragem
+
+1. **Preparar.** Mescle a ferramenta na `main`, distribua o app compatível e combine a janela com a equipe.
+2. **Congelar.** Pause as edições e **drene as filas de todos os aparelhos** (inclusive os que trabalharam sem rede).
+3. **Gerar o lote final.** No momento da virada, em pasta restrita nova: exporte o Access do dia, gere os retratos SQLite (anote o maior cursor) e o `abas-compartilhadas.json`, monte o `operacional.json` com `retratar-operacao.cjs` e rode `migrar-checklist.cjs`. Confira `apto:true` e compare os totais com o piloto.
+4. **Carregar.** Suba `cadastro.json` e `carga.json` do `lote-final` ao Drive de produção autorizado e carregue conforme a seção do piloto; ative só no ambiente autorizado.
+5. **Backups restritos.** Guarde JSON, abas, banco Access, propriedades e retrato com os hashes e o horário.
+6. **Conferir e rollback.** Valide num aparelho vazio (roteiro conhecido, seletor do WhatsApp). Se falhar antes da ativação, mantenha o fluxo legado; se interromper, repita com os mesmos arquivos e propriedades; para retornar depois da ativação, pause edições, exporte as alterações desde o horário e reconcilie com a cópia de segurança.
