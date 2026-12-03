@@ -28,7 +28,7 @@ na propriedade `NOVIDADES_BASELINE_V1`. A base inicial não recebe o destaque NO
 Não apagar essa propriedade nem a aba para reinicializar um aparelho.
 
 O cadastro efetivo vem de `CadastroPontos` (paradas não excluídas) e dos aliases
-de `CadastroRoteiros`. Inclusões feitas no app têm identidade e data próprias. A importação da mesma lista em um aparelho novo não cria novidades.
+de `CadastroRoteiros`. Inclusões feitas no app têm identidade e data próprias.
 
 O destaque termina após retorno salvo com quantidade positiva ou intercorrência,
 na data da inclusão ou depois, para o mesmo episódio e roteiro. Coletas de apps
@@ -324,7 +324,7 @@ não tiver pasta de fotos, retorna `{"ok":true,"fotos":[]}`.
 A ação `cadastroSync` permite vários aparelhos compartilharem as paradas e os
 roteiros criados ou editados no app; `clientesSync` faz o mesmo com PJs, PFs e
 vínculos no arquivo `CADASTRO_CLIENTES_FILE_ID`. Este é o único cadastro: não há
-importação de outra fonte.
+importação de outra fonte, nem manual.
 
 - **Configuração:** usa `SPREADSHEET_ID`, `CADASTRO_CLIENTES_FILE_ID` e o
   `ROUTE_CHANGES_TOKEN`. As abas `CadastroPontos` e `CadastroRoteiros` são

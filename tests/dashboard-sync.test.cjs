@@ -44,24 +44,6 @@ async function dashboard(overrides = {}, now = '2026-09-17T15:00:00Z') {
   return { context, els, intervals, listeners, run: code => vm.runInContext(code, context) };
 }
 
-test('dashboard disponibiliza Papa Parse antes do modulo que importa cadastros', () => {
-  const html = fs.readFileSync('dashboard.html', 'utf8');
-  const context = vm.createContext({ console });
-  let dashboardModuleFound = false;
-  for (const [, attributes] of html.matchAll(/<script\b([^>]*)><\/script>/g)) {
-    const source = attributes.match(/\bsrc="([^"]+)"/)?.[1];
-    if (source === 'dashboard.js' && /\btype="module"/.test(attributes)) {
-      dashboardModuleFound = true;
-      break;
-    }
-    if (source?.startsWith('vendor/')) {
-      vm.runInContext(fs.readFileSync(source, 'utf8'), context, { filename: source });
-    }
-  }
-  assert.equal(dashboardModuleFound, true);
-  assert.equal(typeof context.Papa?.parse, 'function');
-});
-
 test('todos os indicadores usam remoto mais pendencias deduplicadas por sync_id', async () => {
   const remote = [{ syncId: 'remoto', data: '2026-09-17', roteiro: 'ROTA REMOTA', quantidade: 3, intercorrencia: 'Falha remota' }];
   const d = await dashboard({ getHistoricoColetas: async () => ({ ok: true, data: remote }) });

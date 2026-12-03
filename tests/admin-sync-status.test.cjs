@@ -39,7 +39,6 @@ function loadAdmin(overrides = {}) {
     },
     clearTimeout(timer) { timer.cleared = true; },
     db,
-    decodeLegacyCsvBytes: () => '',
     getGasUrl: () => 'https://example.test/gas',
     setGasUrl() {},
     getGasRouteToken: () => 'token',

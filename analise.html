@@ -34,17 +34,6 @@
             padding: 30px;
         }
 
-        .import-box {
-            border: 2px dashed var(--card-border);
-            padding: 30px;
-            text-align: center;
-            border-radius: 16px;
-            cursor: pointer;
-            transition: all 0.3s;
-            margin-top: 20px;
-        }
-
-        .import-box:hover { border-color: var(--primary); background: rgba(0, 242, 254, 0.05); }
 
         .report-table {
             width: 100%;
@@ -133,21 +122,7 @@
 
         <div class="analysis-grid">
             <div class="card">
-                <h3>Consolidar Dados</h3>
-                <p style="color: var(--text-dim); font-size: 0.9rem; margin-top: 10px;">
-                    Importe os CSVs dos anos anteriores (do terceiro formulário) para consolidar o histórico com os novos registros.
-                </p>
-                <div class="import-box" onclick="document.getElementById('csvHist').click()">
-                    <input type="file" id="csvHist" style="display: none" accept=".csv">
-                    <span>📁 Importar CSV (Manual)</span>
-                </div>
-
-                <div class="import-box" style="border-color: #f1c40f;" onclick="document.getElementById('xlsxHist').click()">
-                    <input type="file" id="xlsxHist" style="display: none" accept=".xlsx">
-                    <span style="color: #f1c40f;">📦 Importar Legado (tblColeta.xlsx)</span>
-                </div>
-                
-                <div style="margin-top: 40px;">
+                <div>
                     <h3>Sincronização</h3>
                     <p style="color: var(--text-dim); font-size: 0.8rem; margin-bottom: 10px;">Reenvia coletas que ainda não foram sincronizadas com o Google Sheets.</p>
                     <button id="btnForceSync" class="tab-btn" style="width: 100%; border-color: var(--success); color: var(--success);">
@@ -199,8 +174,6 @@
     </div>
 
     <script src="vendor/sql-wasm.js"></script>
-    <script src="vendor/papaparse.min.js"></script>
-    <script src="vendor/xlsx.full.min.js"></script>
     <script type="module">
         import db from './database.js';
         import { syncPendingColetas } from './google-sync.js';
@@ -211,8 +184,6 @@
             await db.init();
             renderStats();
 
-            document.getElementById('csvHist').onchange = (e) => importHistory(e.target.files[0]);
-            document.getElementById('xlsxHist').onchange = (e) => importLegacyHistory(e.target.files[0]);
             document.getElementById('btnForceSync').onclick = forceSyncColetas;
         }
 
@@ -227,38 +198,6 @@
                 alert(`Sincronização incompleta: ${result.error || `${result.pending} coleta(s) pendente(s)`}`);
             }
             renderStats();
-        }
-
-        function parseHistoryQuantity(value) {
-            if (value === '' || value === null || value === undefined) return null;
-            const quantity = typeof value === 'number'
-                ? value : Number(String(value).trim().replace(',', '.'));
-            return Number.isSafeInteger(quantity) && quantity >= 0 ? quantity : null;
-        }
-
-        function validHistoryDate(value) {
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-            const date = new Date(`${value}T12:00:00Z`);
-            return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-        }
-
-        function normalizeHistoryDate(value) {
-            if (value instanceof Date && Number.isFinite(value.getTime())) {
-                const month = String(value.getMonth() + 1).padStart(2, '0');
-                const day = String(value.getDate()).padStart(2, '0');
-                return `${value.getFullYear()}-${month}-${day}`;
-            }
-            if (typeof value === 'number') {
-                const parsed = XLSX.SSF.parse_date_code(value);
-                if (!parsed) return null;
-                return `${String(parsed.y).padStart(4, '0')}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
-            }
-            const text = String(value ?? '').trim();
-            if (validHistoryDate(text)) return text;
-            const br = text.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-            if (!br) return null;
-            const iso = `${br[3]}-${br[2]}-${br[1]}`;
-            return validHistoryDate(iso) ? iso : null;
         }
 
         function renderStats() {
@@ -290,69 +229,6 @@
             } else {
                 body.innerHTML = '<tr><td colspan="4" style="text-align: center; color: var(--text-dim);">Nenhum dado consolidado ainda.</td></tr>';
             }
-        }
-
-        function importHistory(file) {
-            if (!file) return;
-            Papa.parse(file, {
-                header: true,
-                skipEmptyLines: true,
-                complete: function(results) {
-                    const data = results.data;
-                    let imported = 0;
-                    let rejected = 0;
-                    data.forEach(row => {
-                        const idRota = row['ID Rota'] || row['idRota'] || row['id_rota'];
-                        const date = normalizeHistoryDate(row.Data || row.data);
-                        const quantity = parseHistoryQuantity(row['Contentores Coletados'] ?? row.quantidade);
-                        if (idRota && date && quantity !== null) {
-                            db.addColeta({
-                                id_rota: idRota.toString(),
-                                data: date,
-                                quantidade: quantity,
-                                intercorrencia: row['Intercorrências'] || row['intercorrencia'] || ''
-                            });
-                            imported++;
-                        } else rejected++;
-                    });
-                    alert(`${imported} registro(s) importado(s).${rejected ? ` ${rejected} linha(s) inválida(s) rejeitada(s).` : ''}`);
-                    renderStats();
-                }
-            });
-        }
-
-        async function importLegacyHistory(file) {
-            if (!file) return;
-            const reader = new FileReader();
-            reader.onload = (e) => {
-                const data = new Uint8Array(e.target.result);
-                const wb = XLSX.read(data, { type: 'array' });
-                const ws = wb.Sheets[wb.SheetNames[0]];
-                const json = XLSX.utils.sheet_to_json(ws, { defval: '' });
-                let imported = 0;
-                let rejected = 0;
-                json.forEach(row => {
-                    // Mapping for tblColeta/tblDetalhesColeta
-                    const idRota = row.ID_Rota || row.id_rota || row.ID_Ponto;
-                    const dataColeta = row.Data_Coleta || row.Data || row.data;
-                    const qtd = row.Quantidade || row.Qtd || row.Bombonas;
-                    const date = normalizeHistoryDate(dataColeta);
-                    const quantity = parseHistoryQuantity(qtd);
-
-                    if (idRota && date && quantity !== null) {
-                        db.addColeta({
-                            id_rota: idRota.toString(),
-                            data: date,
-                            quantidade: quantity,
-                            intercorrencia: row.Intercorrencia || row.Obs || ''
-                        });
-                        imported++;
-                    } else rejected++;
-                });
-                alert(`${imported} registro(s) legados importado(s).${rejected ? ` ${rejected} linha(s) inválida(s) rejeitada(s).` : ''}`);
-                renderStats();
-            };
-            reader.readAsArrayBuffer(file);
         }
 
         init();

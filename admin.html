@@ -42,22 +42,6 @@
         .card h2 { font-size: 1.5rem; display: flex; align-items: center; gap: 12px; }
         .card p { color: var(--text-dim); font-size: 0.9rem; line-height: 1.6; }
 
-        .import-zone {
-            border: 2px dashed var(--card-border);
-            padding: 30px;
-            text-align: center;
-            border-radius: 16px;
-            cursor: pointer;
-            transition: all 0.3s;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .import-zone:hover { border-color: var(--primary); background: rgba(0, 242, 254, 0.05); }
-        .import-zone i { font-size: 2rem; }
-
         .btn {
             padding: 12px 20px;
             border-radius: 12px;
@@ -108,24 +92,6 @@
 
         input:focus { border-color: var(--primary); }
 
-        .loader {
-            display: none;
-            position: fixed;
-            top: 50%; left: 50%;
-            transform: translate(-50%, -50%);
-            z-index: 2000;
-            text-align: center;
-        }
-
-        .spinner {
-            width: 50px; height: 50px;
-            border: 5px solid rgba(255,255,255,0.1);
-            border-top-color: var(--primary);
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-            margin-bottom: 20px;
-        }
-
     </style>
     <link rel="stylesheet" href="theme.css">
     <script src="theme.js"></script>
@@ -163,23 +129,9 @@
         </div>
 
         <h1>Administração do Sistema</h1>
-        <p class="subtitle">Gerenciamento de dados legados, integridade do banco SQLite e sincronização em nuvem.</p>
+        <p class="subtitle">Sincronização em nuvem e integridade do banco SQLite.</p>
 
         <div class="admin-grid">
-            <!-- MIGRACAO LEGADA -->
-            <div class="card">
-                <h2>📦 Migração de Dados Legados</h2>
-                <p>Absorva logradouros de um CSV do sistema antigo diretamente para o banco de dados local.</p>
-
-                <div class="import-zone" onclick="document.getElementById('legacyLogradouros').click()">
-                    <input type="file" id="legacyLogradouros" style="display: none" accept=".csv">
-                    <span>Logradouros (cstExportaCheckList.csv)</span>
-                </div>
-                <p style="font-size: 0.75rem; color: var(--text-dim); margin-top: 5px;">
-                    Preenche só o campo de rua dos pontos já cadastrados (casado por ID), sem mexer em ordem, status, complemento ou telefone.
-                </p>
-            </div>
-
             <!-- SINCRONIZACAO GOOGLE -->
             <div class="card">
                 <h2>☁️ Sincronização Google</h2>
@@ -250,15 +202,9 @@
         </div>
     </div>
 
-    <div class="loader" id="loader">
-        <div class="spinner"></div>
-        <p id="loaderText">Sincronizando...</p>
-    </div>
-
-    <script src="vendor/papaparse.min.js"></script>
     <script src="vendor/sql-wasm.js"></script>
     <script type="module">
-        import db, { decodeLegacyCsvBytes } from './database.js';
+        import db from './database.js';
         import {
             getGasUrl,
             setGasUrl,
@@ -289,30 +235,7 @@
                 window.verificarSincronizacao();
             };
 
-            // File listeners
-            document.getElementById('legacyLogradouros').onchange = handleLogradourosFile;
-
             verificarSincronizacao();
-        }
-
-        async function handleLogradourosFile(e) {
-            const file = e.target.files[0];
-            if (!file) return;
-
-            const buffer = await file.arrayBuffer();
-            const text = decodeLegacyCsvBytes(buffer);
-
-            showLoader('Atualizando logradouros...');
-            const result = db.importLogradourosCsv(text);
-            hideLoader();
-
-            alert(
-                `Logradouros atualizados: ${result.updated}\n` +
-                `Sem ponto correspondente no app: ${result.semCorrespondencia}\n` +
-                `Sem logradouro no CSV: ${result.semLogradouro}\n` +
-                `Total de linhas no arquivo: ${result.total}`
-            );
-            e.target.value = '';
         }
 
         function updateStats() {
@@ -441,15 +364,6 @@
                 location.reload();
             }
         };
-
-        function showLoader(text) {
-            document.getElementById('loaderText').textContent = text;
-            document.getElementById('loader').style.display = 'block';
-        }
-
-        function hideLoader() {
-            document.getElementById('loader').style.display = 'none';
-        }
 
         init();
     </script>

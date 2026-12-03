@@ -6,14 +6,11 @@ const vm = require('node:vm');
 const { harness, Sheet } = require('./helpers/gas-mock.cjs');
 const { URL } = require('node:url');
 
-const HEADER = 'Fonte;idRota;Inativo;Ordem;Roteiro;Cliente;logradouro;Número;CEP;Complemento;Telefone1;Telefone2;TipoResiduo';
-const csv = (...rows) => [HEADER, ...rows].join('\r\n');
-const linha = (id, roteiro, cliente, ordem = 1) => `${roteiro}-${ordem};${id};0;${ordem};${roteiro};${cliente};Rua A;10;88000000;;;;Vidro`;
 
 // Um "aparelho": banco, localStorage e fetch próprios, falando com o mesmo GAS simulado.
 async function device(gas, { token = gas.token, gasVersion, onPost } = {}) {
   const storage = new Map([['app3_gas_url', 'https://gas.test/exec'], ...(token ? [['app3_gas_route_token', token]] : [])]);
-  const context = vm.createContext({ console, crypto: require('node:crypto').webcrypto, Papa: require('../vendor/papaparse.min.js'),
+  const context = vm.createContext({ console, crypto: require('node:crypto').webcrypto, 
     AbortController, setTimeout, clearTimeout, localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: k => storage.delete(k) },
     initSqlJs: () => require('../vendor/sql-wasm.js')({ locateFile: f => path.resolve('vendor', f) }),
     fetch: async (_url, options) => {
@@ -169,7 +166,7 @@ test('roteiro e ponto criados num aparelho aparecem no outro', async () => {
   assert.equal((await b.sync()).recebidos, 0);
 });
 
-test('edicao de um aparelho chega ao outro e a importacao manual de CSV nao a desfaz', async () => {
+test('edicao de um aparelho chega ao outro', async () => {
   const gas = harness();
   const a = await device(gas), b = await device(gas);
   const rota = a.db.criarRoteiro('SAT01');
@@ -183,8 +180,6 @@ test('edicao de um aparelho chega ao outro e a importacao manual de CSV nao a de
   assert.equal(ponto(b, '1').logradouro, 'Rua Editada em A');
   assert.equal(ponto(b, '2').logradouro, 'Rua B');
 
-  b.db.importRoteirosCsv(csv(linha(1, 'SAT01', 'Original 1', 1)));
-  assert.equal(ponto(b, '1').logradouro, 'Rua Editada em A', 'CSV antigo nao sobrescreve o que veio de outro aparelho');
 });
 
 test('conflito: a edicao mais recente vence nos dois aparelhos', async () => {
@@ -221,8 +216,6 @@ test('renomear roteiro propaga e mantem o nome original como apelido', async () 
   await a.sync(); await b.sync();
   assert.deepEqual(nomes(b), ['SAT-01']);
   assert.equal(b.db.getRoteiros()[0].tipo_residuo, 'Organicos');
-  b.db.importRoteirosCsv(csv(linha(1, 'SAT01', 'A', 1)));
-  assert.deepEqual(nomes(b), ['SAT-01'], 'reimportar nao recria SAT01');
 });
 
 test('reordenar no organizador propaga a nova ordem', async () => {
@@ -253,8 +246,6 @@ test('exclusao propaga; aparelho com coletas do ponto apenas o inativa', async (
   assert.equal(ponto(b, id), null);
   assert.equal((await c.sync()).ok, true);
   assert.equal(ponto(c, id).ativo, 0, 'tem coletas: fica inativo');
-  b.db.importRoteirosCsv(csv(linha(id, 'NOVO', 'Voltou')));
-  assert.equal(ponto(b, id), null, 'lapide impede que o CSV recrie o ponto');
 });
 
 test('GAS antigo (sem cadastroSync) e detectado e nada e dado como enviado', async () => {

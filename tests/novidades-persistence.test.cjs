@@ -16,7 +16,9 @@ const day = () => new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo
 function create(db) { const r = db.criarRoteiro('A'); db.criarPonto({ idRota:'p1', cliente:'Padaria', roteiroId:r.id }); return r; }
 test('base antiga nao e novidade; criacao persiste e edicao nao recria episodio', async () => {
   const {db,storage} = await setup();
-  db.importRoteirosRows([{ idRota:'old',Cliente:'Antigo',Roteiro:'A',Ordem:1,Inativo:0 }]);
+  // Parada que já existia (gravada sem origem no app): faz parte da base, não é novidade.
+  db.addRoteiro('A');
+  db.upsertCliente({ idRota:'old', Cliente:'Antigo', logradouro:'', CEP:'', roteiro_id:db.getRoteiros()[0].id, Ordem:1, ativo:true });
   assert.equal(db.getNovidadesRoteiro(db.getRoteiros()[0].id).length,0);
   const r = db.getRoteiros()[0]; db.criarPonto({ idRota:'p1', cliente:'Padaria', roteiroId:r.id });
   const id = db.getInclusaoAtual('p1').inclusao_id;

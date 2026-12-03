@@ -239,11 +239,10 @@ test('resetStorage apaga o banco e ignora saves posteriores', async () => {
 });
 
 for (const indexedDb of [true, false]) {
-  test(`resetStorage remove os marcadores do Drive (${indexedDb ? 'IndexedDB' : 'localStorage'})`, async () => {
+  test(`resetStorage remove os marcadores de sincronizacao do cadastro (${indexedDb ? 'IndexedDB' : 'localStorage'})`, async () => {
     const h = await setup({ idb: indexedDb ? fakeIndexedDB() : null });
     h.db.addRoteiro('SAT01');
-    h.storage.set('app3_last_drive_sync', '2026-09-25T10:00:00Z');
-    h.storage.set('app3_last_roteiros_csv_drive_sync', '2026-09-25T10:00:00Z');
+    h.storage.set('app3_last_cadastro_sync', '2026-09-25T10:00:00Z');
     h.storage.set('app3_cadastro_rev', '541');
     h.storage.set('app3_gas_url', 'https://gas.example/exec');
     h.storage.set('app3_gas_route_token', 'token-preservado');
@@ -251,8 +250,7 @@ for (const indexedDb of [true, false]) {
     await h.db.resetStorage();
 
     assert.equal(h.storage.has('app3_cadastro_rev'), false);
-    assert.equal(h.storage.has('app3_last_drive_sync'), false);
-    assert.equal(h.storage.has('app3_last_roteiros_csv_drive_sync'), false);
+    assert.equal(h.storage.has('app3_last_cadastro_sync'), false);
     assert.equal(h.storage.get('app3_gas_url'), 'https://gas.example/exec');
     assert.equal(h.storage.get('app3_gas_route_token'), 'token-preservado');
   });

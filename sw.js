@@ -40,7 +40,6 @@ const PRECACHE = [
     'whatsapp-sender.js',
     'vendor/jspdf.plugin.autotable.min.js',
     'vendor/jspdf.umd.min.js',
-    'vendor/papaparse.min.js',
     'vendor/sql-wasm.js',
     'vendor/sql-wasm.wasm',
     'vendor/xlsx.full.min.js',

@@ -246,17 +246,11 @@ class AppDatabase {
         this.migrateColetaSchema();
         this.migrateCadastroSchema();
         this.migrateNovidadesSchema();
-        // Importações antigas uniam pontos pelo nome. Força uma nova leitura
-        // do cadastro uma única vez depois da correção da identidade por idRota.
-        // Uma base sem pontos também precisa receber o CSV, inclusive quando
-        // já foi salva vazia após uma limpeza que deixou a data de importação.
-        if (localStorage.getItem('app3_rota_identity_version') !== '2' ||
-            !this.db.exec('SELECT 1 FROM clientes LIMIT 1').length) {
-            if (typeof localStorage.removeItem === 'function') {
-                localStorage.removeItem('app3_last_drive_sync');
-                localStorage.removeItem('app3_last_roteiros_csv_drive_sync');
+        // Marcadores da antiga importação de roteiros pelo Drive, que deixou de existir.
+        if (typeof localStorage.removeItem === 'function') {
+            for (const chave of ['app3_last_drive_sync', 'app3_last_roteiros_csv_drive_sync', 'app3_rota_identity_version']) {
+                localStorage.removeItem(chave);
             }
-            localStorage.setItem('app3_rota_identity_version', '2');
         }
     }
 
@@ -290,8 +284,7 @@ class AppDatabase {
     }
 
     // O app é o dono do cadastro de clientes e roteiros. Tudo que for criado
-    // ou editado aqui recebe editado_em, e a importação manual de CSV nunca
-    // sobrescreve esses registros (ver importRoteirosRows).
+    // ou editado aqui recebe editado_em para ir ao cadastro compartilhado.
     migrateCadastroSchema() {
         const addColumn = (table, column) => {
             const cols = this._tableColumns(table);
@@ -511,14 +504,10 @@ class AppDatabase {
                 dismissed_at TEXT NOT NULL
             );
 
-            -- Filas antigas de alterações para o sistema legado, que deixou de existir.
+            -- Tabelas do sistema legado e da importação manual, que deixaram de existir.
             DROP TABLE IF EXISTS roteiro_change_outbox;
             DROP TABLE IF EXISTS cliente_change_outbox;
-
-            CREATE TABLE IF NOT EXISTS logradouro_legado (
-                id_rota TEXT PRIMARY KEY,
-                logradouro TEXT NOT NULL
-            );
+            DROP TABLE IF EXISTS logradouro_legado;
 
             CREATE TABLE IF NOT EXISTS cadastro_pj (
                 id TEXT PRIMARY KEY, id_pj_origem TEXT, id_unico2 TEXT, nome TEXT NOT NULL,
@@ -647,8 +636,7 @@ class AppDatabase {
         this._pendingBytes = null;
         localStorage.removeItem(DB_KEY);
         localStorage.removeItem('app3_cadastro_rev');
-        localStorage.removeItem('app3_last_drive_sync');
-        localStorage.removeItem('app3_last_roteiros_csv_drive_sync');
+        localStorage.removeItem('app3_last_cadastro_sync');
     }
 
     // Descarta a mutação em memória (e qualquer gravação pendente dela) voltando
@@ -854,11 +842,8 @@ class AppDatabase {
         });
     }
 
-    // Se a planilha nao trouxer logradouro (ela nunca traz — só o CSV legado
-    // tem essa coluna), cai para o valor já salvo e, na falta dele, para
-    // o backfill legado persistido em logradouro_legado. Isso torna o backfill
-    // independente da ordem entre o import do CSV e o primeiro sync de uma rota
-    // nova vinda do Sheets.
+    // Um logradouro vazio não apaga o já salvo (quem precisa apagar faz isso
+    // de propósito, como o formulário de Roteiros).
     upsertCliente(cliente, { origemApp = false } = {}) {
         if (!idRotaValido(cliente.idRota)) {
             throw new Error(`ID Rota inválido: "${String(cliente.idRota ?? '').slice(0, 40)}". Use só letras, números, ponto, hífen ou sublinhado (até 64).`);
@@ -868,7 +853,7 @@ class AppDatabase {
         const manterEndereco = anterior?.endereco_proprio && cliente.endereco_proprio === undefined;
         this.db.run(`
             INSERT INTO clientes (id_rota, id_cliente, cliente, logradouro, numero, complemento, cep, telefone1, telefone2, roteiro_id, ordem, ativo, pj_id, endereco_proprio)
-            VALUES (?, ?, ?, COALESCE(NULLIF(?, ''), (SELECT logradouro FROM logradouro_legado WHERE id_rota = ?)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id_rota) DO UPDATE SET
                 id_cliente = COALESCE(NULLIF(excluded.id_cliente, ''), id_cliente),
                 cliente = excluded.cliente,
@@ -885,8 +870,7 @@ class AppDatabase {
             cliente.idRota,
             cliente.idCliente || '',
             cliente.Cliente,
-            manterEndereco ? anterior.logradouro : cliente.logradouro,
-            cliente.idRota,
+            manterEndereco ? anterior.logradouro : (cliente.logradouro || ''),
             manterEndereco ? anterior.numero : this._normalizeNumero(cliente.Número),
             manterEndereco ? anterior.complemento : cliente.Complemento || '',
             manterEndereco ? anterior.cep : cliente.CEP,
@@ -1432,178 +1416,6 @@ class AppDatabase {
         const str = String(value ?? '').trim();
         const match = str.match(/^(\d+)[.,]0+$/);
         return match ? match[1] : str;
-    }
-
-    importRoteirosCsv(csvText, options) {
-        const cleanText = String(csvText || '').replace(/^\uFEFF/, '');
-        const results = Papa.parse(cleanText, {
-            header: true,
-            skipEmptyLines: true,
-            dynamicTyping: true
-        });
-        return this.importRoteirosRows(results.data, options);
-    }
-
-    // Importa a partir de linhas achatadas ja em objeto (mesmas colunas do CSV).
-    // Usado tanto pelo import manual de CSV quanto pela sincronizacao com o
-    // Sheets (action=roteiros), que entrega as linhas direto em JSON.
-    //
-    // O app é o dono do cadastro: pontos criados/editados aqui (editado_em) e
-    // pontos excluídos aqui nunca são tocados pela importação, a menos que
-    // { sobrescreverEditados: true } seja pedido explicitamente (importação
-    // manual com a opção marcada). Linhas preservadas vão em `preservados`.
-    importRoteirosRows(dataRows, { sobrescreverEditados = false } = {}) {
-        const rows = Array.isArray(dataRows) ? dataRows : [];
-
-        const comOrdemValida = rows.filter(row => {
-            const ordem = this._getCsvVal(row, 'Ordem');
-            if (ordem === null || ordem === undefined || ordem === '') return false;
-            // Number() nao entende decimal com virgula (formato do CSV
-            // legado, ex: "0,00") e vira NaN — que passaria no !== 0 sem
-            // querer. _normalizeOrdem trata a virgula antes de comparar.
-            return this._normalizeOrdem(ordem) !== 0;
-        });
-
-        const porIdRota = new Map();
-        const idRotasConflitantes = new Set();
-        comOrdemValida.forEach(row => {
-            const id = String(this._getCsvVal(row, 'idRota') || this._getCsvVal(row, 'id Rota') || '').trim();
-            if (!id) return;
-            const anterior = porIdRota.get(id);
-            if (anterior) {
-                const assinatura = value => JSON.stringify(Object.entries(value)
-                    .map(([key, item]) => [key.trim().toLocaleLowerCase('pt-BR'), item])
-                    .sort(([a], [b]) => a.localeCompare(b)));
-                // O CSV legado às vezes traz o mesmo idRota em duas linhas
-                // divergindo SO no telefone (mesma ordem/roteiro/cliente/logradouro).
-                // Antes isso lancava e abortava o CSV inteiro, derrubando todos os
-                // pontos por causa de um telefone. Agora aplica last-wins (a
-                // estrutura da rota e identica) e apenas registra o idRota para
-                // revisao na origem — reportado em conflitosIdRota.
-                if (assinatura(anterior) !== assinatura(row)) {
-                    idRotasConflitantes.add(id);
-                }
-            }
-            porIdRota.set(id, row);
-        });
-        const data = [...porIdRota.values()];
-
-        const uniqueRoteiros = [...new Set(data.map(r => this._getCsvVal(r, 'Roteiro')).filter(Boolean))];
-        const tipoResiduoPorRoteiro = {};
-        data.forEach(row => {
-            const nome = this._getCsvVal(row, 'Roteiro');
-            if (nome && !(nome in tipoResiduoPorRoteiro)) {
-                tipoResiduoPorRoteiro[nome] = this._getCsvVal(row, 'TipoResiduo') ||
-                    this._getCsvVal(row, 'Tipo de Resíduo') || '';
-            }
-        });
-        // Nomes de roteiros renomeados no app continuam apontando para o
-        // roteiro renomeado, em vez de recriar o nome antigo.
-        const aliasRes = this.db.exec('SELECT nome_origem, roteiro_id FROM roteiro_alias');
-        const aliases = new Map(aliasRes.length ? aliasRes[0].values.map(v => [v[0], v[1]]) : []);
-        uniqueRoteiros.filter(name => !aliases.has(name))
-            .forEach(name => this._upsertRoteiroImportado(name, tipoResiduoPorRoteiro[name] || '', sobrescreverEditados));
-
-        const roteiros = this.getRoteiros();
-        const routeMap = {};
-        roteiros.forEach(r => routeMap[r.nome] = r.id);
-        aliases.forEach((id, nome) => { routeMap[nome] = id; });
-
-        const editadosRes = this.db.exec('SELECT id_rota FROM clientes WHERE editado_em IS NOT NULL');
-        const editados = new Set(editadosRes.length ? editadosRes[0].values.map(v => String(v[0])) : []);
-        const excluidosRes = this.db.exec('SELECT id_rota FROM cliente_excluido');
-        const excluidos = new Set(excluidosRes.length ? excluidosRes[0].values.map(v => String(v[0])) : []);
-
-        let clientesCount = 0;
-        let preservados = 0;
-        const idRotasInvalidos = [];
-        data.forEach(row => {
-            const idRota = this._getCsvVal(row, 'idRota') || this._getCsvVal(row, 'id Rota');
-            const clienteNome = this._getCsvVal(row, 'Cliente');
-            const roteiroName = this._getCsvVal(row, 'Roteiro');
-
-            if (!idRota || !clienteNome) return;
-
-            const idRotaStr = idRota.toString().trim();
-            if (!idRotaValido(idRotaStr)) { idRotasInvalidos.push(idRotaStr.slice(0, 40)); return; }
-            if (!sobrescreverEditados && (editados.has(idRotaStr) || excluidos.has(idRotaStr))) { preservados++; return; }
-
-            this.upsertCliente({
-                idRota: idRotaStr,
-                idCliente: this._getCsvVal(row, 'idCliente') || '',
-                Cliente: clienteNome,
-                logradouro: this._getCsvVal(row, 'Logradouro') || this._getCsvVal(row, 'Rua') || '',
-                Número: this._getCsvVal(row, 'Número') || this._getCsvVal(row, 'Num') || this._getCsvVal(row, 'Nº') || '',
-                Complemento: this._getCsvVal(row, 'Complemento') || '',
-                CEP: this._getCsvVal(row, 'CEP') || '',
-                Telefone1: this._getCsvVal(row, 'Telefone1') || '',
-                Telefone2: this._getCsvVal(row, 'Telefone2') || '',
-                roteiro_id: routeMap[roteiroName],
-                Ordem: this._getCsvVal(row, 'Ordem') || 0,
-                ativo: this._getCsvVal(row, 'Inativo') != 1
-            });
-            if (sobrescreverEditados) {
-                this.db.run('UPDATE clientes SET editado_em = NULL WHERE id_rota = ?', [idRotaStr]);
-                this.db.run('DELETE FROM cliente_excluido WHERE id_rota = ?', [idRotaStr]);
-            }
-            clientesCount++;
-        });
-
-        return {
-            roteiros: uniqueRoteiros.length,
-            clientes: clientesCount,
-            preservados,
-            idRotasInvalidos,
-            conflitosIdRota: [...idRotasConflitantes]
-        };
-    }
-
-    _getCsvVal(row, name) {
-        const key = Object.keys(row).find(k => k.toLowerCase().trim() === name.toLowerCase());
-        return key ? row[key] : null;
-    }
-
-    // Backfill pontual do logradouro a partir de um CSV legado
-    // (cstExportaCheckList.csv), casado por id_rota. Ao contrário de
-    // importRoteirosRows, atualiza SOMENTE a coluna logradouro — não toca em
-    // ordem/ativo/roteiro_id/complemento/telefones, que já vêm do Sheets e
-    // seriam apagados/revertidos se passassem pelo import genérico.
-    //
-    // Toda linha também é gravada em logradouro_legado, mesmo quando o
-    // cliente ainda não existe localmente (rota nova que o Sheets ainda não
-    // sincronizou): upsertCliente consulta essa tabela ao criar o cliente, o
-    // que evita perder o dado por causa da ordem entre este import e o
-    // próximo sync de roteiros.
-    importLogradourosCsv(csvText) {
-        const cleanText = String(csvText || '').replace(/^﻿/, '');
-        const results = Papa.parse(cleanText, { header: true, skipEmptyLines: true });
-        const rows = Array.isArray(results.data) ? results.data : [];
-
-        let updated = 0;
-        let semLogradouro = 0;
-        let semCorrespondencia = 0;
-
-        rows.forEach(row => {
-            const idRota = String(this._getCsvVal(row, 'idRota') || '').trim();
-            const logradouro = String(this._getCsvVal(row, 'logradouro') || '').trim();
-            if (!idRota) return;
-            if (!logradouro) { semLogradouro++; return; }
-
-            this.db.run(`
-                INSERT INTO logradouro_legado (id_rota, logradouro) VALUES (?, ?)
-                ON CONFLICT(id_rota) DO UPDATE SET logradouro = excluded.logradouro
-            `, [idRota, logradouro]);
-
-            this.db.run('UPDATE clientes SET logradouro = ? WHERE id_rota = ?', [logradouro, idRota]);
-            if (this.db.getRowsModified() > 0) {
-                updated++;
-            } else {
-                semCorrespondencia++;
-            }
-        });
-
-        this.save();
-        return { updated, semLogradouro, semCorrespondencia, total: rows.length };
     }
 
     // --- Campanhas de WhatsApp ---
@@ -2176,20 +1988,6 @@ class AppDatabase {
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
     }
-}
-
-// O CSV legado (cstExportaCheckList.csv) sai em UTF-16LE com BOM;
-// detecta pelo BOM em vez de assumir UTF-8, para não corromper acentos.
-// Usado pelo upload manual do CSV no Admin.
-export function decodeLegacyCsvBytes(buffer) {
-    const bytes = new Uint8Array(buffer);
-    if (bytes[0] === 0xFF && bytes[1] === 0xFE) {
-        return new TextDecoder('utf-16le').decode(buffer);
-    }
-    if (bytes[0] === 0xFE && bytes[1] === 0xFF) {
-        return new TextDecoder('utf-16be').decode(buffer);
-    }
-    return new TextDecoder('utf-8').decode(buffer);
 }
 
 // UUID v4 com fallback para origens inseguras (http://IP-da-LAN): o

@@ -90,9 +90,6 @@ async function setup({ active = false, remote = { ok: true, data: [occurrence] }
     }
   });
   vm.runInContext(fs.readFileSync('config.js', 'utf8'), context);
-  if (html.includes('src="vendor/papaparse.min.js"')) {
-    vm.runInContext(fs.readFileSync('vendor/papaparse.min.js', 'utf8'), context);
-  }
   vm.runInContext(fs.readFileSync('database.js', 'utf8')
     .replace(/export default db;?/, 'globalThis.db = db;').replace(/^export /gm, ''), context);
   const db = context.db;

@@ -14,13 +14,6 @@ test('roteiros.html: tabela de clientes escapa dados antes do innerHTML', () => 
   assert.match(html, /esc\(row\.id_rota\)/);
 });
 
-test('roteiros.html: preview de importação legada escapa os campos do CSV', () => {
-  const html = fs.readFileSync('roteiros.html', 'utf8');
-  assert.match(html, /esc\(logr\)/);
-  assert.match(html, /esc\(num\)/);
-  assert.match(html, /esc\(suggestedName\)/);
-});
-
 test('roteiros.html: botões de ação só-ícone têm rótulo acessível', () => {
   const html = fs.readFileSync('roteiros.html', 'utf8');
   assert.match(html, /btn-icon" aria-label="Editar"/);
