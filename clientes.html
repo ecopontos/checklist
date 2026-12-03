@@ -3,106 +3,371 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#0b1220">
-    <title>Clientes e contatos</title>
+    <meta name="theme-color" content="#0b0e14">
+    <title>Clientes e contatos - SATELITE v3</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+    <style>
+        :root {
+            --primary: #00f2fe;
+            --secondary: #4facfe;
+            --bg: #0b0e14;
+            --surface: #161b22;
+            --surface2: #1c222b;
+            --surface3: #262d38;
+            --text: #e6edf3;
+            --text-dim: #8b949e;
+            --accent: #79c0ff;
+            --danger: #ff7b72;
+            --warning: #e3b341;
+            --success: #3fb950;
+            --card-border: rgba(255, 255, 255, 0.1);
+            --field: rgba(255, 255, 255, 0.05);
+            --hover: rgba(255, 255, 255, 0.05);
+            --selected: rgba(0, 242, 254, 0.1);
+        }
+        html[data-theme="light"] {
+            --field: var(--surface2);
+            --hover: rgba(8, 127, 140, 0.06);
+            --selected: rgba(8, 127, 140, 0.1);
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Outfit', system-ui, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+            padding: 40px 20px;
+        }
+        .container { max-width: 1200px; margin: 0 auto; }
+
+        /* Menu (mesmo padrão das demais telas) */
+        .header-nav { display: flex; justify-content: flex-end; align-items: center; margin-bottom: 24px; }
+        .nav-wrapper { position: relative; }
+        .nav-toggle { display: none; }
+        .hamburger-icon {
+            display: flex; align-items: center; justify-content: center;
+            width: 34px; height: 34px;
+            border: 1px solid var(--card-border); border-radius: 8px;
+            color: var(--text-dim); cursor: pointer; font-size: 1.1rem;
+            transition: all 0.2s; position: relative; z-index: 210;
+        }
+        .hamburger-icon:hover { border-color: var(--primary); color: var(--primary); }
+        .nav-overlay { display: none; position: fixed; inset: 0; z-index: 190; }
+        .nav-toggle:checked ~ .nav-overlay { display: block; }
+        .page-nav {
+            display: none; flex-direction: column; gap: 4px;
+            position: absolute; top: 44px; right: 0;
+            background: var(--surface); border: 1px solid var(--card-border);
+            border-radius: 12px; padding: 10px; min-width: 200px; z-index: 200;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+        }
+        .nav-toggle:checked ~ .page-nav { display: flex; }
+        .page-nav a, .page-nav .active {
+            padding: 8px 10px; border-radius: 8px;
+            color: var(--text-dim); text-decoration: none;
+            transition: background 0.2s, color 0.2s;
+        }
+        .page-nav a:hover { background: var(--hover); color: var(--primary); }
+        .page-nav .active { color: var(--primary); font-weight: 600; }
+
+        /* Cabeçalho */
+        .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+        h1 { font-size: 2.5rem; font-weight: 800; line-height: 1.1; margin-bottom: 6px; }
+        .subtitle { color: var(--text-dim); }
+        .sync-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .status-pill {
+            display: inline-flex; align-items: center; gap: 8px;
+            padding: 7px 12px; border-radius: 999px;
+            background: var(--surface); border: 1px solid var(--card-border);
+            color: var(--text-dim); font-size: 0.85rem; max-width: 520px;
+        }
+        .status-pill::before {
+            content: ''; width: 8px; height: 8px; border-radius: 50%;
+            background: var(--text-dim); flex: 0 0 auto;
+        }
+        .status-pill[data-estado="ok"]::before { background: var(--success); }
+        .status-pill[data-estado="pendente"]::before { background: var(--warning); }
+        .status-pill[data-estado="sincronizando"]::before { background: var(--primary); animation: pulse 1s ease-in-out infinite; }
+        .status-pill[data-estado="erro"]::before { background: var(--danger); }
+        @keyframes pulse { 50% { opacity: 0.3; } }
+
+        /* Botões */
+        button { font: inherit; cursor: pointer; }
+        .btn {
+            display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+            padding: 10px 18px; border-radius: 8px; border: 1px solid transparent;
+            font-weight: 600; white-space: nowrap;
+            transition: background 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s;
+        }
+        .btn-primary { background: var(--primary); color: #000; }
+        .btn-primary:hover:not(:disabled) { box-shadow: 0 5px 15px rgba(0, 242, 254, 0.25); }
+        html[data-theme="light"] .btn-primary { color: #fff; }
+        .btn-outline { background: transparent; border-color: var(--card-border); color: var(--text); }
+        .btn-outline:hover:not(:disabled) { background: var(--hover); border-color: var(--primary); }
+        .btn-danger { background: transparent; border-color: color-mix(in srgb, var(--danger) 45%, transparent); color: var(--danger); }
+        .btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+        .btn-sm { padding: 6px 12px; font-size: 0.85rem; }
+        .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+        .btn:focus-visible, .pessoa-item:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+        /* Campos */
+        label { display: grid; gap: 6px; color: var(--text-dim); font-size: 0.85rem; align-content: start; }
+        input, select {
+            width: 100%; font: inherit; font-size: 0.95rem;
+            background: var(--field); color: var(--text);
+            border: 1px solid var(--card-border); border-radius: 8px;
+            padding: 10px 12px; outline: none;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        select option { background: var(--surface); color: var(--text); }
+        input:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+        input::placeholder { color: var(--text-dim); opacity: 0.7; }
+
+        /* Layout */
+        .workspace { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 20px; align-items: start; }
+        .card {
+            background: var(--surface); border: 1px solid var(--card-border);
+            border-radius: 16px; padding: 20px;
+        }
+        .card-title { font-size: 1.1rem; font-weight: 600; margin-bottom: 14px; }
+        .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+        .card-head .card-title { margin: 0; }
+
+        /* Painel de busca */
+        .busca-painel { position: sticky; top: 20px; display: flex; flex-direction: column; max-height: calc(100vh - 40px); }
+        .segmented {
+            display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+            padding: 4px; margin-bottom: 12px;
+            background: var(--field); border: 1px solid var(--card-border); border-radius: 10px;
+        }
+        .segmented select { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+        .segmented button {
+            border: 0; border-radius: 7px; padding: 8px; background: transparent;
+            color: var(--text-dim); font-weight: 600; transition: background 0.2s, color 0.2s;
+        }
+        .segmented button[aria-pressed="true"] { background: var(--surface3); color: var(--text); }
+        .segmented button:focus-visible { outline: 2px solid var(--primary); }
+        .busca-campo { position: relative; margin-bottom: 8px; }
+        .busca-campo input { padding-left: 36px; }
+        .busca-campo::before {
+            content: '⌕'; position: absolute; left: 12px; top: 50%; transform: translateY(-52%);
+            color: var(--text-dim); font-size: 1.15rem; pointer-events: none;
+        }
+        .contagem { color: var(--text-dim); font-size: 0.8rem; margin: 4px 2px 10px; min-height: 1em; }
+        #pessoas { list-style: none; overflow-y: auto; margin: 0 -8px; padding: 0 8px; flex: 1; min-height: 120px; }
+        #pessoas li + li { margin-top: 4px; }
+        .pessoa-item {
+            display: grid; gap: 2px; width: 100%; text-align: left;
+            padding: 10px 12px; border-radius: 10px;
+            border: 1px solid transparent; border-left-width: 3px;
+            background: transparent; color: var(--text);
+            transition: background 0.15s, border-color 0.15s;
+        }
+        .pessoa-item:hover { background: var(--hover); }
+        .pessoa-item[aria-current="true"] { background: var(--selected); border-left-color: var(--primary); }
+        .pessoa-nome { font-weight: 600; overflow-wrap: anywhere; }
+        .pessoa-detalhe { color: var(--text-dim); font-size: 0.82rem; overflow-wrap: anywhere; }
+        .vazio { color: var(--text-dim); text-align: center; padding: 24px 8px; font-size: 0.9rem; }
+        #maisPessoas { margin-top: 10px; width: 100%; }
+
+        /* Editor */
+        .editor-vazio { display: grid; place-items: center; text-align: center; min-height: 320px; color: var(--text-dim); border-style: dashed; }
+        .editor-vazio .icone { font-size: 2.4rem; margin-bottom: 8px; opacity: 0.6; }
+        .editor-vazio strong { display: block; color: var(--text); font-size: 1.05rem; margin-bottom: 4px; }
+        #editorPessoa:not([hidden]) ~ .editor-vazio { display: none; }
+        .editor-tipo { display: inline-block; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--primary); margin-bottom: 4px; }
+        #pessoaTitulo { font-size: 1.6rem; font-weight: 800; overflow-wrap: anywhere; }
+        fieldset { border: 0; border-top: 1px solid var(--card-border); padding-top: 16px; margin-top: 16px; }
+        legend { padding-right: 10px; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-dim); }
+        .fields { display: grid; grid-template-columns: repeat(6, 1fr); gap: 14px; }
+        .span-2 { grid-column: span 2; }
+        .span-3 { grid-column: span 3; }
+        .span-4 { grid-column: span 4; }
+        .span-6 { grid-column: span 6; }
+        .form-actions {
+            display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+            margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--card-border);
+        }
+
+        /* Mensagens */
+        #mensagem { white-space: pre-line; border-radius: 10px; font-size: 0.92rem; }
+        #mensagem:not(:empty) { padding: 12px 14px; margin-bottom: 16px; border: 1px solid var(--card-border); background: var(--surface); }
+        #mensagem[data-tipo="ok"] { border-color: color-mix(in srgb, var(--success) 45%, transparent); background: color-mix(in srgb, var(--success) 10%, var(--surface)); }
+        #mensagem[data-tipo="erro"] { border-color: color-mix(in srgb, var(--danger) 45%, transparent); background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
+
+        /* Vínculos */
+        #vinculosPessoa { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--card-border); }
+        #vinculosTitulo { font-size: 1.05rem; font-weight: 600; margin-bottom: 12px; }
+        #vinculosLista { list-style: none; display: grid; gap: 8px; margin-bottom: 16px; }
+        #vinculosLista > li {
+            display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, 200px) auto auto; align-items: center; gap: 10px;
+            padding: 10px 12px; border-radius: 10px; background: var(--field); border: 1px solid var(--card-border);
+        }
+        #vinculosLista > li.vazio { display: block; background: transparent; border-style: dashed; }
+        .vinculo-nome { font-weight: 600; overflow-wrap: anywhere; }
+        #vinculosLista input { padding: 7px 10px; font-size: 0.88rem; }
+        #vinculosLista [data-vinculo-retirado] { grid-column: 1 / -1; color: var(--warning); font-size: 0.85rem; }
+        .vinculo-novo { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 12px; align-items: end; padding: 14px; border-radius: 12px; border: 1px dashed var(--card-border); }
+        .vinculo-novo-titulo { grid-column: 1 / -1; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-dim); }
+
+        /* Conflitos */
+        #conflitosClientes { margin-bottom: 20px; border-color: color-mix(in srgb, var(--warning) 50%, transparent); }
+        #conflitosClientes .card-title { color: var(--warning); }
+        #conflitosLista { display: grid; gap: 14px; }
+        #conflitosLista article { padding: 14px; border-radius: 12px; background: var(--field); }
+        #conflitosLista article > p { font-weight: 600; margin-bottom: 10px; }
+        #conflitosLista article > button { margin-top: 12px; margin-right: 8px; }
+        .comparacao { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; overflow-wrap: anywhere; }
+        .comparacao section { padding: 12px; border-radius: 10px; border: 1px solid var(--card-border); background: var(--surface); }
+        .comparacao h3 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); margin-bottom: 8px; }
+        .comparacao ul { list-style: none; display: grid; gap: 4px; font-size: 0.88rem; }
+
+        [hidden] { display: none !important; }
+
+        @media (max-width: 900px) {
+            .workspace { grid-template-columns: 1fr; }
+            .busca-painel { position: static; max-height: none; }
+            #pessoas { max-height: 50vh; }
+            .editor-vazio { display: none; }
+        }
+        @media (max-width: 640px) {
+            body { padding: 20px 14px; }
+            .header-nav { margin-bottom: 12px; }
+            h1 { font-size: 1.9rem; }
+            .card { padding: 16px; border-radius: 14px; }
+            .fields { grid-template-columns: repeat(3, 1fr); gap: 12px; }
+            .span-2, .span-3 { grid-column: span 1; }
+            .span-4 { grid-column: span 2; }
+            .span-6, .fields .full-sm { grid-column: 1 / -1; }
+            #vinculosLista > li { grid-template-columns: 1fr auto auto; }
+            #vinculosLista .vinculo-nome, #vinculosLista input { grid-column: 1 / -1; }
+            .vinculo-novo { grid-template-columns: 1fr; }
+            .form-actions .btn { flex: 1; }
+        }
+    </style>
     <link rel="stylesheet" href="theme.css">
     <script src="theme.js"></script>
     <script src="pwa.js" defer></script>
     <script src="config.js"></script>
     <script src="config.local.js"></script>
-    <style>
-        * { box-sizing: border-box; }
-        body { margin: 0; background: #0f172a; color: #e2e8f0; font: 16px system-ui, sans-serif; }
-        a { color: var(--primary, #38bdf8); }
-        main { max-width: 1080px; padding: 24px; margin: auto; }
-        .page-nav, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-        .workspace { display: grid; grid-template-columns: minmax(240px, 1fr) 2fr; gap: 16px; }
-        .card { background: var(--surface, #1e293b); border: 1px solid var(--card-border, #334155); border-radius: 12px; padding: 16px; margin-block: 12px; }
-        h1, h2, h3 { margin: 0 0 12px; }
-        label { display: grid; gap: 4px; }
-        .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; }
-        input, select, button { font: inherit; padding: 8px; border-radius: 6px; border: 1px solid #64748b; }
-        input, select { background: #0f172a; color: inherit; width: 100%; }
-        button { background: #e2e8f0; color: #0f172a; cursor: pointer; }
-        button:disabled { opacity: .6; cursor: default; }
-        button[type=submit] { background: #38bdf8; }
-        ul { padding-inline-start: 20px; }
-        li { margin-block: 6px; }
-        .actions { margin-block: 12px; }
-        .actions label { flex: 1; min-width: 155px; }
-        #pessoas { list-style: none; padding: 0; }
-        #pessoas button { width: 100%; text-align: left; overflow-wrap: anywhere; }
-        #pessoas button[aria-current=true] { background: #bae6fd; }
-        #mensagem { white-space: pre-line; }
-        .comparacao { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; overflow-wrap: anywhere; }
-        @media (max-width: 650px) { .workspace { grid-template-columns: 1fr; } }
-    </style>
 </head>
 <body>
-    <main id="clientesApp">
-        <nav class="page-nav">
-            <a href="index.html">🏠 Início</a>
-            <a href="roteiros.html">📍 Roteiros</a>
-            <span class="active" aria-current="page" data-clientes>Clientes</span>
-            <a href="admin.html">⚙️ Admin</a>
-        </nav>
-        <h1>Clientes e contatos</h1>
-        <div class="actions">
-            <button id="sincronizarClientes" type="button" disabled>Sincronizar</button>
-            <span id="statusClientes" role="status">Abrindo cadastro neste aparelho…</span>
+    <main id="clientesApp" class="container">
+        <div class="header-nav">
+            <div class="nav-wrapper">
+                <input type="checkbox" id="navToggle" class="nav-toggle">
+                <label for="navToggle" class="hamburger-icon">☰</label>
+                <label for="navToggle" class="nav-overlay"></label>
+                <nav class="page-nav">
+                    <a href="index.html">🏠 Início</a>
+                    <a href="roteiros.html">📍 Roteiros</a>
+                    <span class="active" aria-current="page" data-clientes>👥 Clientes</span>
+                    <a href="coleta-checklist.html">✅ Coleta</a>
+                    <a href="agendamentos.html">📅 Agendamentos</a>
+                    <a href="whatsapp-sender.html">📲 WhatsApp</a>
+                    <a href="admin.html">⚙️ Admin</a>
+                    <a href="ajuda-coleta.html" target="_blank">❓ Ajuda</a>
+                </nav>
+            </div>
         </div>
+
+        <div class="page-head">
+            <div>
+                <h1>Clientes e contatos</h1>
+                <p class="subtitle">Cadastro de pessoas jurídicas, pessoas físicas e seus vínculos.</p>
+            </div>
+            <div class="sync-bar">
+                <span id="statusClientes" class="status-pill" role="status">Abrindo cadastro neste aparelho…</span>
+                <button id="sincronizarClientes" class="btn btn-outline" type="button" disabled>⟳ Sincronizar</button>
+            </div>
+        </div>
+
         <section id="conflitosClientes" class="card" hidden>
-            <h2>Conflitos de sincronização</h2>
+            <h2 class="card-title">⚠ Conflitos de sincronização</h2>
             <div id="conflitosLista"></div>
         </section>
+
         <p id="mensagem" role="status"></p>
+
         <div class="workspace">
-            <section class="card" aria-labelledby="buscaTitulo">
-                <h2 id="buscaTitulo">Buscar cadastro</h2>
-                <div class="actions">
-                    <label>Cadastro
-                        <select id="tipoPessoa">
-                            <option value="pj">Pessoa jurídica (PJ)</option>
-                            <option value="pf">Pessoa física (PF)</option>
-                        </select>
-                    </label>
-                    <label>Nome, telefone ou endereço <input id="buscaPessoa" type="search"></label>
-                    <button id="novaPessoa" type="button" disabled>Novo cadastro</button>
+            <section class="card busca-painel" aria-labelledby="buscaTitulo">
+                <div class="card-head">
+                    <h2 id="buscaTitulo" class="card-title">Cadastros</h2>
+                    <button id="novaPessoa" class="btn btn-primary btn-sm" type="button" disabled>+ Novo</button>
                 </div>
+                <div class="segmented" role="group" aria-label="Tipo de cadastro">
+                    <select id="tipoPessoa" aria-label="Tipo de cadastro" tabindex="-1">
+                        <option value="pj">Pessoa jurídica (PJ)</option>
+                        <option value="pf">Pessoa física (PF)</option>
+                    </select>
+                    <button type="button" data-tipo="pj" aria-pressed="true">Pessoa jurídica</button>
+                    <button type="button" data-tipo="pf" aria-pressed="false">Pessoa física</button>
+                </div>
+                <label class="busca-campo">
+                    <input id="buscaPessoa" type="search" placeholder="Buscar por nome, telefone ou endereço" aria-label="Nome, telefone ou endereço">
+                </label>
+                <p id="contagemPessoas" class="contagem" aria-live="polite"></p>
                 <ul id="pessoas"></ul>
-                <button id="maisPessoas" type="button" hidden>Mostrar mais</button>
+                <button id="maisPessoas" class="btn btn-outline btn-sm" type="button" hidden>Mostrar mais</button>
             </section>
+
             <section id="editorPessoa" class="card" hidden>
+                <span id="editorTipo" class="editor-tipo"></span>
                 <h2 id="pessoaTitulo"></h2>
                 <form id="pessoaForm">
-                    <div class="fields">
-                        <label>Nome <input name="nome" required></label>
-                        <label>Tipo <input name="tipo"></label>
-                        <label>Endereço <input name="endereco"></label>
-                        <label>Logradouro <input name="logradouro"></label>
-                        <label>Número <input name="numero"></label>
-                        <label>Complemento <input name="complemento"></label>
-                        <label>CEP <input name="cep"></label>
-                        <label><span id="telefoneLabel">Telefone 1</span><input name="telefone1" type="tel"></label>
-                        <label><span id="telefoneAlternativoLabel">Telefone 2</span><input name="telefone2" type="tel"></label>
-                        <label id="unidadesCampo">Unidades <input name="unidades"></label>
-                    </div>
-                    <div class="actions">
-                        <button type="submit">Salvar</button>
-                        <button id="retirarPessoa" type="button">Retirar cadastro</button>
+                    <fieldset>
+                        <legend>Identificação</legend>
+                        <div class="fields">
+                            <label class="span-4">Nome <input name="nome" required autocomplete="off"></label>
+                            <label class="span-2 full-sm">Tipo <input name="tipo" autocomplete="off"></label>
+                        </div>
+                    </fieldset>
+                    <fieldset>
+                        <legend>Endereço</legend>
+                        <div class="fields">
+                            <label class="span-6">Endereço (texto livre) <input name="endereco" autocomplete="off"></label>
+                            <label class="span-4">Logradouro <input name="logradouro" autocomplete="off"></label>
+                            <label class="span-2">Número <input name="numero" inputmode="numeric" autocomplete="off"></label>
+                            <label class="span-4">Complemento <input name="complemento" autocomplete="off"></label>
+                            <label class="span-2">CEP <input name="cep" inputmode="numeric" autocomplete="off"></label>
+                        </div>
+                    </fieldset>
+                    <fieldset>
+                        <legend>Contato</legend>
+                        <div class="fields">
+                            <label class="span-2 full-sm"><span id="telefoneLabel">Telefone 1</span><input name="telefone1" type="tel" autocomplete="off"></label>
+                            <label class="span-2 full-sm"><span id="telefoneAlternativoLabel">Telefone 2</span><input name="telefone2" type="tel" autocomplete="off"></label>
+                            <label id="unidadesCampo" class="span-2 full-sm">Unidades <input name="unidades" autocomplete="off"></label>
+                        </div>
+                    </fieldset>
+                    <div class="form-actions">
+                        <button id="retirarPessoa" class="btn btn-danger" type="button">Retirar cadastro</button>
+                        <button type="submit" class="btn btn-primary">Salvar</button>
                     </div>
                 </form>
                 <section id="vinculosPessoa" hidden>
                     <h3 id="vinculosTitulo"></h3>
                     <ul id="vinculosLista"></ul>
-                    <form id="vinculoForm" class="actions">
-                        <label><span id="buscaVinculoLabel"></span><input id="buscaVinculo" type="search"></label>
+                    <form id="vinculoForm" class="vinculo-novo">
+                        <span class="vinculo-novo-titulo">Adicionar vínculo</span>
+                        <label><span id="buscaVinculoLabel"></span><input id="buscaVinculo" type="search" placeholder="Filtrar…"></label>
                         <label><span id="escolhaVinculoLabel"></span><select id="pessoaVinculo" required></select></label>
-                        <label>Papel no vínculo <input id="papelVinculo"></label>
-                        <button type="submit">Vincular</button>
+                        <label>Papel no vínculo <input id="papelVinculo" placeholder="Ex.: Gerente"></label>
+                        <button type="submit" class="btn btn-outline">Vincular</button>
                     </form>
                 </section>
+            </section>
+
+            <section class="card editor-vazio" aria-hidden="true">
+                <div>
+                    <div class="icone">👥</div>
+                    <strong>Nenhum cadastro aberto</strong>
+                    Escolha um cadastro na lista ou crie um novo.
+                </div>
             </section>
         </div>
     </main>

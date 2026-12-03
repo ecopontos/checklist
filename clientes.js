@@ -67,10 +67,17 @@ export function rotuloPessoa(pessoa) {
     return pessoa.nome + ' — ' + referencia + (pessoa.numero && pessoa.logradouro ? ', ' + pessoa.numero : '');
 }
 
+function detalhePessoa(pessoa) {
+    const endereco = pessoa.logradouro
+        ? pessoa.logradouro + (pessoa.numero ? ', ' + pessoa.numero : '')
+        : pessoa.endereco;
+    return [endereco, pessoa.telefone1].filter(Boolean).join(' · ');
+}
+
 const elemento = id => document.getElementById(id);
-const no = (tag, texto) => Object.assign(document.createElement(tag), { textContent: texto });
-function botao(texto, acao) {
-    const button = no('button', texto);
+const no = (tag, texto, className) => Object.assign(document.createElement(tag), { textContent: texto }, className ? { className } : {});
+function botao(texto, acao, className = 'btn btn-outline btn-sm') {
+    const button = no('button', texto, className);
     button.type = 'button';
     button.addEventListener('click', acao);
     return button;
@@ -97,12 +104,19 @@ function abrirCadastro() {
         const encontrados = buscarPessoas(db, tipo.value, busca.value);
         const itens = encontrados.slice(0, quantidade).map(p => {
             const li = no('li', '');
-            const item = botao(rotuloPessoa(p), () => { if (confirmarTroca()) abrirPessoa(p); });
+            const item = botao('', () => { if (confirmarTroca()) abrirPessoa(p); }, 'pessoa-item');
+            item.append(no('span', p.nome, 'pessoa-nome'));
+            const detalhe = detalhePessoa(p);
+            if (detalhe) item.append(no('span', detalhe, 'pessoa-detalhe'));
             if (id === p.id) item.setAttribute('aria-current', 'true');
             li.append(item);
             return li;
         });
-        elemento('pessoas').replaceChildren(...(itens.length ? itens : [no('li', 'Nenhum cadastro encontrado.')]));
+        const vazio = busca.value.trim() ? 'Nenhum cadastro encontrado para esta busca.' : 'Nenhum cadastro ainda. Use “+ Novo” para criar.';
+        elemento('pessoas').replaceChildren(...(itens.length ? itens : [no('li', vazio, 'vazio')]));
+        elemento('contagemPessoas').textContent = encontrados.length
+            ? (encontrados.length > itens.length ? 'Mostrando ' + itens.length + ' de ' + encontrados.length : encontrados.length + (encontrados.length === 1 ? ' cadastro' : ' cadastros'))
+            : '';
         elemento('maisPessoas').hidden = encontrados.length <= quantidade;
     }
 
@@ -135,7 +149,8 @@ function abrirCadastro() {
             anteriores.delete(v.id);
             if (temRascunho(anterior)) return anterior;
             const nome = v.pessoa ? rotuloPessoa(v.pessoa) : (pj ? v.pf_id : v.pj_id);
-            const li = no('li', nome + ' · ');
+            const li = no('li', '');
+            li.append(no('span', nome, 'vinculo-nome'));
             li.dataset.vinculo = v.id;
             const campo = document.createElement('input');
             campo.defaultValue = v.tipo_contato ?? '';
@@ -146,9 +161,9 @@ function abrirCadastro() {
                 if (atual?.rev !== v.rev) throw new Error('O vínculo mudou durante esta edição. Abra o cadastro novamente.');
                 db.salvarEntidadeCadastro('vinculo', { id: v.id, tipo_contato: campo.value.trim() });
                 campo.defaultValue = campo.value = campo.value.trim();
-            })), ' ', botao('Desvincular', () => {
+            })), botao('Desvincular', () => {
                 if (confirm('Desvincular ' + nome + '?')) executar(() => db.retirarEntidadeCadastro('vinculo', v.id));
-            }));
+            }, 'btn btn-danger btn-sm'));
             return li;
         });
         for (const anterior of anteriores.values()) {
@@ -161,7 +176,7 @@ function abrirCadastro() {
             }
             itens.push(anterior);
         }
-        lista.replaceChildren(...(itens.length ? itens : [no('li', 'Nenhum vínculo ativo.')]));
+        lista.replaceChildren(...(itens.length ? itens : [no('li', 'Nenhum vínculo ativo.', 'vazio')]));
         if (campoEmEdicao && lista.contains(campoEmEdicao)) campoEmEdicao.focus();
         renderOpcoesVinculo();
     }
@@ -179,7 +194,8 @@ function abrirCadastro() {
         }
         const pj = tipo.value === 'pj';
         elemento('editorPessoa').hidden = false;
-        elemento('pessoaTitulo').textContent = pessoa.nome || ('Novo cadastro · ' + tipos[tipo.value]);
+        elemento('editorTipo').textContent = tipos[tipo.value];
+        elemento('pessoaTitulo').textContent = pessoa.nome || 'Novo cadastro';
         elemento('retirarPessoa').hidden = !id;
         elemento('unidadesCampo').hidden = !pj;
         form.elements.namedItem('unidades').disabled = !pj;
@@ -191,7 +207,10 @@ function abrirCadastro() {
         }
         renderPessoas();
         renderVinculos();
-        form.elements.namedItem('nome').focus();
+        if (window.matchMedia?.('(max-width: 900px)').matches) {
+            elemento('editorPessoa').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        form.elements.namedItem('nome').focus({ preventScroll: true });
     }
 
     function descreverVersao(conflito, registro, rotulo) {
@@ -240,14 +259,16 @@ function abrirCadastro() {
             item.append(no('p', tipos[c.tipo] + ' · ' + c.motivo), comparacao,
                 botao('Aceitar versão compartilhada', () => {
                     if (confirm('Substituir a edição deste aparelho pela versão compartilhada?')) resolver('remoto');
-                }), ' ', botao('Reaplicar edição local', () => resolver('local')));
+                }), botao('Reaplicar edição local', () => resolver('local')));
             return item;
         }));
     }
 
-    function atualizarStatus(texto) {
+    function atualizarStatus(texto, estado) {
         const total = db.listarOperacoesCadastroPendentes().length;
-        status.textContent = total + ' alteração(ões) pendente(s)' + (texto ? ' · ' + texto : '');
+        const pendentes = total === 0 ? 'Tudo sincronizado' : total === 1 ? '1 alteração pendente' : total + ' alterações pendentes';
+        status.textContent = pendentes + (texto ? ' · ' + texto : '');
+        status.dataset.estado = estado || (total ? 'pendente' : 'ok');
     }
 
     function verificarRevisao() {
@@ -271,12 +292,12 @@ function abrirCadastro() {
             return;
         }
         sincronizando = atualizar.disabled = true;
-        atualizarStatus('Sincronizando…');
+        atualizarStatus('Sincronizando…', 'sincronizando');
         try {
             do {
                 sincronizarNovamente = false;
                 const resultado = await syncClientes(db);
-                atualizarStatus(resultado.ok ? 'Sincronização concluída' : resultado.error);
+                atualizarStatus(resultado.ok ? 'Sincronização concluída' : resultado.error, resultado.ok ? undefined : 'erro');
                 renderPessoas();
                 renderVinculos();
                 renderConflitos();
@@ -289,7 +310,8 @@ function abrirCadastro() {
     function executar(acao) {
         try {
             acao();
-            mensagem.textContent = 'Alteração salva neste aparelho.';
+            mensagem.textContent = '✓ Alteração salva neste aparelho.';
+            mensagem.dataset.tipo = 'ok';
             renderPessoas();
             renderVinculos();
             renderConflitos();
@@ -297,6 +319,7 @@ function abrirCadastro() {
             void sincronizar();
         } catch (error) {
             const dependencias = error.dependencias || [];
+            mensagem.dataset.tipo = 'erro';
             mensagem.textContent = [error.message, ...dependencias.map(dep => {
                 if (dep.tipo === 'vinculo') {
                     const vinculo = vinculosDaPessoa(db, tipo.value, id).find(v => v.id === dep.id);
@@ -309,11 +332,22 @@ function abrirCadastro() {
         }
     }
 
+    const botoesTipo = [...document.querySelectorAll('.segmented [data-tipo]')];
+    const marcarTipo = () => botoesTipo.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tipo === tipo.value)));
+    for (const b of botoesTipo) {
+        b.addEventListener('click', () => {
+            if (tipo.value === b.dataset.tipo) return;
+            tipo.value = b.dataset.tipo;
+            tipo.dispatchEvent(new Event('change'));
+        });
+    }
     tipo.addEventListener('change', () => {
         if (!confirmarTroca()) {
             tipo.value = tipoEditor;
+            marcarTipo();
             return;
         }
+        marcarTipo();
         id = '';
         tipoEditor = tipo.value;
         quantidade = pagina;
@@ -361,7 +395,10 @@ function abrirCadastro() {
         elemento('novaPessoa').disabled = false;
         window.addEventListener('online', sincronizar);
         if (navigator.onLine) void sincronizar();
-    }).catch(error => { status.textContent = error.message; });
+    }).catch(error => {
+        status.textContent = error.message;
+        status.dataset.estado = 'erro';
+    });
 }
 
 if (typeof document !== 'undefined' && elemento('clientesApp')) abrirCadastro();
