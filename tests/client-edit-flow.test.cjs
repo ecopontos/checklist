@@ -157,6 +157,12 @@ async function loadModule(context, filename) {
   assert.strictEqual(resultInvalid.invalidCount, 1);
   assert.strictEqual(db.getPendingClienteChangesCount(), 0); // descartada, nao fica presa
 
+  // abreviarIdRota: encurta só a exibição (id numérico curto fica inteiro; APP-uuid é truncado com reticências).
+  assert.strictEqual(ui.abreviarIdRota('5'), '5');
+  assert.strictEqual(ui.abreviarIdRota('1234'), '1234');
+  assert.strictEqual(ui.abreviarIdRota('APP-019fb3ec-6971-7e31-ac36-5694eaa0820e'), 'APP-019fb3ec…');
+  assert.strictEqual(ui.abreviarIdRota(''), '');
+
   console.log('Fluxo de edicao de cliente (cadeia local + outbox + sync clientChanges): OK');
 })().catch(error => {
   console.error(error);
