@@ -5,24 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dashboard - SATELITE v3</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="ui.css">
     <style>
-        :root {
-            --primary: #00f2fe;
-            --secondary: #4facfe;
-            --bg: #0b0e14;
-            --surface: #161b22;
-            --surface2: #1c2128;
-            --text: #e6edf3;
-            --text-dim: #8b949e;
-            --accent: #79c0ff;
-            --danger: #ff7b72;
-            --success: #3fb950;
-            --warning: #d29922;
-            --glass: rgba(22, 27, 34, 0.8);
-            --card-border: rgba(255, 255, 255, 0.1);
-        }
-
-        * { margin: 0; padding: 0; box-sizing: border-box; }
 
         body {
             font-family: 'Outfit', sans-serif;
@@ -37,7 +21,7 @@
 
         .container { max-width: 1400px; margin: 0 auto; }
 
-        .header-nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 40px; }
+        .header-nav { justify-content: space-between; }
 
         .header-left h1 {
             font-size: 2.2rem;
@@ -60,38 +44,8 @@
         .data-table-wrap { overflow-x: auto; }
         details summary { cursor: pointer; color: var(--text-dim); margin-bottom: 12px; }
 
-        .nav-wrapper { position: relative; }
-        .nav-toggle { display: none; }
 
-        .hamburger-icon {
-            display: flex; align-items: center; justify-content: center;
-            width: 34px; height: 34px;
-            border: 1px solid var(--card-border); border-radius: 8px;
-            color: var(--text-dim); cursor: pointer; font-size: 1.1rem;
-            transition: all 0.3s; position: relative; z-index: 210;
-        }
-        .hamburger-icon:hover { border-color: var(--primary); color: var(--primary); }
-
-        .nav-overlay { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 190; }
-        .nav-toggle:checked ~ .nav-overlay { display: block; }
-
-        .page-nav {
-            display: none; flex-direction: column; gap: 4px;
-            position: absolute; top: 44px; right: 0;
-            background: var(--surface); border: 1px solid var(--card-border);
-            border-radius: 12px; padding: 10px; min-width: 180px;
-            font-size: 0.85rem; z-index: 200;
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-        }
-        .nav-toggle:checked ~ .page-nav { display: flex; }
-
-        .page-nav a, .page-nav .active {
-            padding: 8px 10px; border-radius: 8px;
-            color: var(--text-dim); text-decoration: none;
-            transition: background 0.2s, color 0.2s;
-        }
-        .page-nav a:hover { background: rgba(255, 255, 255, 0.05); color: var(--primary); }
-        .page-nav .active { color: var(--primary); font-weight: 600; }
+        .page-nav { font-size: 0.85rem; }
 
         /* Loading Bar */
         .loading-bar {
@@ -164,8 +118,6 @@
             border-top-color: var(--danger);
             animation: none;
         }
-
-        @keyframes spin { to { transform: rotate(360deg); } }
 
         .sync-toast .msg { color: var(--text); }
         .sync-toast .msg small { color: var(--text-dim); display: block; font-size: 0.75rem; margin-top: 2px; }
@@ -411,12 +363,16 @@
                 <label for="navToggle" class="nav-overlay"></label>
                 <nav class="page-nav">
                     <a href="index.html">🏠 Início</a>
-                    <span class="active">📊 Dashboard</span>
                     <a href="roteiros.html">📍 Roteiros</a>
+                    <a href="clientes.html">👥 Clientes</a>
                     <a href="coleta-checklist.html">✅ Coleta</a>
+                    <a href="analise.html">📊 Análise</a>
+                    <span class="active">📈 Dashboard</span>
                     <a href="agendamentos.html">📅 Agendamentos</a>
                     <a href="whatsapp-sender.html">📲 WhatsApp</a>
                     <a href="admin.html">⚙️ Admin</a>
+                    <a href="ajuda-integracao-access.html" target="_blank">🔄 Integração Access</a>
+                    <a href="ajuda-coleta.html" target="_blank">❓ Ajuda</a>
                 </nav>
             </div>
         </div>
@@ -612,6 +568,7 @@
 
     <script src="vendor/papaparse.min.js"></script>
     <script src="vendor/sql-wasm.js"></script>
+    <script src="nav-menu.js"></script>
     <script type="module" src="dashboard.js"></script>
 </body>
 </html>
