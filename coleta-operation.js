@@ -764,7 +764,6 @@ function buildChecklistDoc() {
             logradouroCompleto,
             client.numero || '',
             client.cep || '',
-            client.id_rota,
             qtdAnt || '',
             '',
             session.issue || ''
@@ -799,7 +798,7 @@ function buildChecklistDoc() {
     doc.autoTable({
         startY: desenharResumoNovidades(doc, novidades, { startY: 36, bottomReserve: footerReserve }),
         rowPageBreak: 'avoid',
-        head: [['Ord.', 'Cliente', 'Logradouro', 'No', 'CEP', 'ID', 'Qtd. Ant.', 'Qtd. Coletada', 'Cód. Problema']],
+        head: [['Ord.', 'Cliente', 'Logradouro', 'No', 'CEP', 'Qtd. Ant.', 'Qtd. Coletada', 'Cód. Problema']],
         body: rows,
         theme: 'grid',
         styles: {
@@ -811,8 +810,8 @@ function buildChecklistDoc() {
         headStyles: { fillColor: [26, 58, 92], textColor: 255, fontStyle: 'bold' },
         alternateRowStyles: { fillColor: [222, 230, 238] },
         columnStyles: {
-            7: { fillColor: [255, 248, 220] },
-            8: { fillColor: [255, 248, 220] }
+            6: { fillColor: [255, 248, 220] },
+            7: { fillColor: [255, 248, 220] }
         },
         margin: { bottom: footerReserve },
         didDrawPage: () => {
