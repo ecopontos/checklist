@@ -11,19 +11,26 @@ const phones = [
 ];
 const occurrence = { occurrenceId: 'occ-1', idRota: '42', cliente: 'Cliente original',
   roteiro: 'SAT01', data: '2026-09-18', intercorrencia: 'Bombona suja' };
+// A sincronização do cadastro passa por várias etapas assíncronas antes da
+// consulta da fila; espera até a condição valer em vez de contar ticks.
+async function ate(condicao) {
+  for (let i = 0; i < 500 && !condicao(); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(condicao(), 'condição não ocorreu');
+}
 function campaign() {
   return { campaignId: 'campaign-1', messageTemplate: 'Olá {nome}', createdAt: '2026-09-18T12:00:00Z',
     items: [1, 2].map(n => ({ ...occurrence, occurrenceId: `occ-${n}`, itemId: `item-${n}`,
       coletaData: occurrence.data, message: `Mensagem congelada ${n}`, phones })) };
 }
 async function setup({ active = false, remote = { ok: true, data: [occurrence] },
-  storage = new Map(), idb = fakeIndexedDB(), contactDirectory = null, driveReader = null, sharedReader = null } = {}) {
+  storage = new Map(), idb = fakeIndexedDB(), contactDirectory = null, cadastroReader = null, sharedReader = null } = {}) {
   assert.ok(fs.existsSync('whatsapp-sender.js'), 'o módulo externo da fila deve existir');
   // O config.js versionado NÃO traz URL do GAS embarcada (decisão de 2026-10-06,
   // repo público). Aparelho real configura pela tela Admin (localStorage); o
   // teste faz o mesmo, senão getGasUrl() devolve vazio e as chamadas de rede
   // nem acontecem.
   if (!storage.has('app3_gas_url')) storage.set('app3_gas_url', 'https://gas.test.invalid/macros/s/TESTE/exec');
+  if (!storage.has('app3_gas_route_token')) storage.set('app3_gas_route_token', 'token-teste');
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)].map(([, id]) => [id, {
     id, textContent: '', innerHTML: '', value: '', hidden: false, disabled: false,
     classList: { toggle() {} }, setAttribute() {}, focus() {}
@@ -40,7 +47,6 @@ async function setup({ active = false, remote = { ok: true, data: [occurrence] }
   let remoteCalls = 0;
   let h_lastRemoteUrl;
   let importCalls = 0;
-  let dbForDrive;
   const exported = [];
   const opened = [];
   const window = {
@@ -60,15 +66,21 @@ async function setup({ active = false, remote = { ok: true, data: [occurrence] }
         const reply = await sharedReader(options?.method === 'POST' ? JSON.parse(options.body).action : 'status');
         return { ok: true, json: async () => reply };
       }
-      if (/\?action=roteirosCsv(&|$)/.test(url)) {
+      // GAS simulado do cadastro compartilhado (o único cadastro do app).
+      if (url.includes('?action=status')) {
+        return { ok: true, json: async () => ({ ok: true, apiVersion: 18, service: 'satelite-gas', clientesSync: true, cadastro: true }) };
+      }
+      if (options?.method === 'POST') {
+        const body = JSON.parse(options.body);
+        if (body.action === 'clientesSync') {
+          return { ok: true, json: async () => ({ ok: true, clientesSync: true, rev: 0, aceitas: [], conflitos: [], invalidas: [], pjs: [], pfs: [], vinculos: [] }) };
+        }
+        assert.equal(body.action, 'cadastroSync');
         importCalls++;
-        const reader = driveReader || (() => {
-          const client = dbForDrive.getClienteByIdRota('42');
-          const route = dbForDrive.getRoteiros().find(item => item.nome === 'SAT01');
-          return driveCsv(client.telefone1, 1000, client.cliente, route.tipo_residuo, client.telefone2);
-        });
-        const reply = await reader();
-        return { ok: true, json: async () => reply };
+        const remoto = cadastroReader ? await cadastroReader() : { pontos: [], roteiros: [] };
+        return { ok: true, json: async () => ({ ok: true, apiVersion: 18, rev: remoto.rev || 0, hasMore: false,
+          accepted: { pontos: [], roteiros: [] }, conflitos: { pontos: [], roteiros: [] }, invalid: { pontos: [], roteiros: [] },
+          pontos: remoto.pontos, roteiros: remoto.roteiros }) };
       }
       assert.match(url, /\?action=intercorrenciasAtuais(?:&dias=\d+)?(&|$)/);
       remoteCalls++;
@@ -85,7 +97,6 @@ async function setup({ active = false, remote = { ok: true, data: [occurrence] }
     .replace(/export default db;?/, 'globalThis.db = db;').replace(/^export /gm, ''), context);
   const db = context.db;
   await db.init();
-  dbForDrive = db;
   db.addRoteiro('SAT01', 'Orgânicos');
   db.upsertCliente({ idRota: '42', idCliente: 'c1', Cliente: 'Cliente original', ativo: true,
     logradouro: 'Rua A', 'Número': '1', Complemento: '', CEP: '88000000', roteiro_id: 1, Ordem: 1,
@@ -100,7 +111,7 @@ async function setup({ active = false, remote = { ok: true, data: [occurrence] }
     .replace(/^import .*;\r?\n/gm, '').replace(/export /g, ''), context);
   elements.get('campaignMessage').value = 'Olá {nome}: {intercorrencia} em {data} ({residuo})';
   return { window, db, elements, opened, exported, storage, idb, remoteCalls: () => remoteCalls,
-    importCalls: () => importCalls, setDriveReader: value => { driveReader = value; },
+    importCalls: () => importCalls, setCadastroReader: value => { cadastroReader = value; },
     setRemote: value => { remote = value; }, fail: value => { failPersistence = value; idb.setFailWrites(value); },
     get lastRemoteUrl() { return h_lastRemoteUrl; } };
 }
@@ -114,7 +125,7 @@ test('retoma snapshots antes da rede; falha remota preserva campanha e não inve
   let finish;
   const h = await setup({ active: true, remote: () => new Promise(resolve => { finish = resolve; }) });
   const init = h.window.initWhatsappSender();
-  await new Promise(resolve => setImmediate(resolve));
+  await ate(() => typeof finish === 'function');
   assert.match(h.elements.get('campaignClient').textContent, /Cliente original/);
   assert.equal(h.elements.get('campaignPreview').textContent, 'Mensagem congelada 1');
   finish({ ok: false, error: 'rede indisponível' });
@@ -130,7 +141,7 @@ test('refresh concorrente faz uma consulta; falha mantém a última fila conheci
   h.setRemote(() => new Promise(resolve => { finish = resolve; }));
   const a = h.window.refreshWhatsappQueue();
   const b = h.window.refreshWhatsappQueue();
-  await new Promise(resolve => setImmediate(resolve));
+  await ate(() => typeof finish === 'function');
   assert.equal(h.remoteCalls(), 2);
   finish({ ok: false, error: 'offline' });
   await Promise.all([a, b]);
@@ -347,11 +358,14 @@ test('falha ao criar ou concluir conserva seleção e campanha para nova tentati
   assert.equal(h.db.getWhatsappCampaignHistory().length, 0);
 });
 
-function driveCsv(phone = '48977770000', modified = 1000, cliente = 'Cliente atualizado', tipo = 'Vidro', phone2 = '') {
-  const csv = 'Fonte;idRota;Inativo;Ordem;Roteiro;Cliente;logradouro;Número;CEP;Complemento;Telefone1;Telefone2;TipoResiduo\r\n' +
-    `SAT01-1;42;0;1;SAT01;${cliente};Rua A;1;88000000;;${phone};${phone2};${tipo}`;
-  return { ok: true, apiVersion: 12, source: 'drive-csv', content: csv,
-    modifiedTime: new Date(modified).toISOString() };
+// Delta do cadastro compartilhado com a parada 42 editada em outro aparelho.
+function cadastroRemoto(phone = '48977770000', rev = 1000, cliente = 'Cliente atualizado', tipo = 'Vidro', phone2 = '') {
+  const editado = new Date(Date.UTC(2026, 0, 1) + rev).toISOString();
+  return { rev,
+    roteiros: [{ chave: 'SAT01', nome: 'SAT01', tipo_residuo: tipo, apelidos: [], editado_em: editado, origem: 'outro', rev }],
+    pontos: [{ id_rota: '42', cliente, logradouro: 'Rua A', numero: '1', complemento: '', cep: '88000000',
+      telefone1: phone, telefone2: phone2, roteiro: 'SAT01', ordem: 1, ativo: 1, excluido: 0,
+      editado_em: editado, origem: 'outro', rev, pj_id: '', endereco_proprio: 0 }] };
 }
 
 test('Pendentes inclui abertos, adiados e bloqueados; confirmação é a única redução', async () => {
@@ -390,11 +404,11 @@ test('cadastro real sem telefone informa bloqueio por telefone, não cadastro au
 });
 
 test('importa cadastro na abertura e no refresh antes de criar mensagem e telefones da campanha', async () => {
-  const h = await setup({ driveReader: () => driveCsv() });
+  const h = await setup({ cadastroReader: () => cadastroRemoto() });
   await h.window.initWhatsappSender();
   assert.equal(h.importCalls(), 1);
   assert.equal(h.db.getWhatsappContactDirectory()[0].phones[0].digits, '5548977770000');
-  h.setDriveReader(() => driveCsv('48966660000', 2000));
+  h.setCadastroReader(() => cadastroRemoto('48966660000', 2000));
   await h.window.refreshWhatsappQueue();
   assert.equal(h.importCalls(), 2);
   h.window.toggleWhatsappOccurrence('occ-1', true);
@@ -406,14 +420,14 @@ test('importa cadastro na abertura e no refresh antes de criar mensagem e telefo
 
 test('campanha salva aparece antes do import e mantém snapshots após cadastro atualizado', async () => {
   let finishImport;
-  const h = await setup({ active: true, driveReader: () => new Promise(resolve => { finishImport = resolve; }) });
+  const h = await setup({ active: true, cadastroReader: () => new Promise(resolve => { finishImport = resolve; }) });
   const init = h.window.initWhatsappSender();
-  await new Promise(resolve => setImmediate(resolve));
+  await ate(() => typeof finishImport === 'function');
   assert.equal(h.elements.get('campaignPreview').textContent, 'Mensagem congelada 1');
   assert.equal(h.remoteCalls(), 0);
   assert.equal(h.importCalls(), 1);
   assert.equal(h.elements.get('startCampaignButton').disabled, true);
-  finishImport(driveCsv());
+  finishImport(cadastroRemoto());
   await init;
   assert.equal(h.db.getWhatsappContactDirectory()[0].phones[0].digits, '5548977770000');
   assert.equal(h.elements.get('campaignPreview').textContent, 'Mensagem congelada 1');
@@ -421,19 +435,19 @@ test('campanha salva aparece antes do import e mantém snapshots após cadastro 
 });
 
 test('refresh único impede campanha com cadastro antigo enquanto import está pendente', async () => {
-  const h = await setup({ driveReader: () => driveCsv() });
+  const h = await setup({ cadastroReader: () => cadastroRemoto() });
   await h.window.initWhatsappSender();
   h.window.toggleWhatsappOccurrence('occ-1', true);
   let finishImport;
-  h.setDriveReader(() => new Promise(resolve => { finishImport = resolve; }));
+  h.setCadastroReader(() => new Promise(resolve => { finishImport = resolve; }));
   const a = h.window.refreshWhatsappQueue();
   const b = h.window.refreshWhatsappQueue();
-  await new Promise(resolve => setImmediate(resolve));
+  await ate(() => typeof finishImport === 'function');
   assert.equal(h.importCalls(), 2);
   assert.equal(h.elements.get('startCampaignButton').disabled, true);
   await h.window.startWhatsappCampaign();
   assert.equal(h.db.getActiveWhatsappCampaign(), null);
-  finishImport(driveCsv('48966660000', 2000));
+  finishImport(cadastroRemoto('48966660000', 2000));
   await Promise.all([a, b]);
   assert.equal(h.remoteCalls(), 2);
   await h.window.startWhatsappCampaign();
@@ -441,11 +455,11 @@ test('refresh único impede campanha com cadastro antigo enquanto import está p
 });
 
 test('falha no import preserva última fila e campanha salva', async () => {
-  const h = await setup({ active: true, driveReader: () => driveCsv() });
+  const h = await setup({ active: true, cadastroReader: () => cadastroRemoto() });
   await h.window.initWhatsappSender();
   const before = h.elements.get('queueList').innerHTML;
   const snapshot = JSON.stringify(h.db.getActiveWhatsappCampaign());
-  h.setDriveReader(() => { throw new Error('cadastro offline'); });
+  h.setCadastroReader(() => { throw new Error('cadastro offline'); });
   h.setRemote({ ok: true, data: [] });
   await h.window.refreshWhatsappQueue();
   assert.match(h.elements.get('queueError').textContent, /cadastro offline/);
@@ -553,7 +567,7 @@ test('destinatários selecionados são agrupados pelo telefone e retomados indiv
 test('fila migrada sincroniza PJs, PFs e vínculos antes de oferecer destinatários', async () => {
   const calls = [];
   const metadata = { ativo: 1, rev: 1, criado_em: '2026-09-18T12:00:00Z', atualizado_em: '2026-09-18T12:00:00Z' };
-  const h = await setup({ driveReader: () => ({ ok: false, cadastroMigrado: true }),
+  const h = await setup({
     sharedReader(action) {
       calls.push(action);
       if (action === 'status') return { ok: true, apiVersion: 18, service: 'satelite-gas', cadastroMigrado: true };

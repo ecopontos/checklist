@@ -5,7 +5,8 @@
 //   GAS_TOKEN=<token> node gas-teste/testar-gas.js <URL> --escrever [--coletas] [--sim]
 //
 // Sem opções só LÊ (e confere a segurança do token). Com --escrever grava
-// registros "TESTE-..." no cadastro compartilhado; com --coletas grava também
+// registros "TESTE-..." no cadastro compartilhado (uma PJ no arquivo de
+// clientes e uma parada vinculada a ela); com --coletas grava também
 // uma coleta de teste. Use SOMENTE na cópia de teste: o cadastro é compartilhado
 // entre os aparelhos que usam a mesma URL. O token vem da variável GAS_TOKEN
 // (preferível, não fica no histórico do terminal) ou do segundo argumento.
@@ -24,7 +25,7 @@ const comColetas = flags.has('--coletas');
 if (!url || flags.has('--ajuda') || flags.has('--help')) {
   console.log(`Uso: GAS_TOKEN=<token> node gas-teste/testar-gas.js <URL do /exec> [--escrever] [--coletas] [--sim]
 
-  (sem opções)  só leitura: versão, roteiros, CSV, token errado, cadastroSync vazio
+  (sem opções)  só leitura: versão, última coleta, token errado, cadastroSync
   --escrever    grava e confere registros TESTE-* no cadastro (SÓ NA CÓPIA DE TESTE)
   --coletas     com --escrever, confere também "última coleta" após renomear roteiro
   --sim         não pergunta antes de gravar`);
@@ -120,30 +121,11 @@ async function confirmar() {
     const s = await ler({ action: 'status' });
     exigir(s.ok && s.service === 'satelite-gas', 'resposta de status inesperada (é o Web App do SATELITE?)');
     versao = Number(s.apiVersion);
-    exigir(versao >= 14, `API v${versao}; o cadastro compartilhado precisa da v14 ou mais (esperado v15)`);
-    exigir(s.cadastro === true, 'status sem "cadastro": true');
-    exigir(s.routeChangesConfigured === true, 'ROUTE_CHANGES_TOKEN não está configurado no GAS');
-    return `API v${versao}${versao < 15 ? ' (a v15 é a mais recente)' : ''}`;
-  });
-
-  await teste('leitura de roteiros pelas abas', async () => {
-    const r = await ler();
-    exigir(r.ok, r.error || 'falhou (faltam as abas tblRotas/shtClientes/tblRoteiros?)');
-    if (r.contract) {
-      exigir(r.contract === 'roteiros/v1', `contrato inesperado: ${r.contract}`);
-      exigir(r.counts && r.counts.pontos > 0, 'nenhum ponto retornado');
-      const extra = (r.conflitosIdUnico || []).length ? `; ATENÇÃO: idUnico2 em conflito: ${r.conflitosIdUnico.join(', ')}` : '';
-      return `roteiros/v1: ${r.counts.clientes} clientes, ${r.counts.roteiros} roteiros, ${r.counts.pontos} pontos${extra}`;
-    }
-    exigir(r.count > 0, 'nenhum ponto retornado');
-    return `formato antigo: ${r.count} pontos`;
-  });
-
-  await teste('CSV do Drive (roteirosCsv)', async () => {
-    const r = await ler({ action: 'roteirosCsv' });
-    exigir(r.ok, r.error || 'falhou (DRIVE_FOLDER_ID e o arquivo cstExportaCheckList.csv existem?)');
-    exigir(typeof r.content === 'string' && r.content.includes('idRota'), 'CSV sem a coluna idRota');
-    return `${r.content.split(/\r?\n/).length - 1} linhas, ${r.encoding}`;
+    exigir(versao >= 18, `API v${versao}; este app precisa da v18 ou mais (republique o gas/Code.gs)`);
+    exigir(s.cadastro === true && s.clientesSync === true, 'status sem "cadastro"/"clientesSync": true');
+    exigir(s.routeChangesConfigured === true, 'ROUTE_CHANGES_TOKEN (token do cadastro) não está configurado no GAS');
+    exigir(s.clientesConfigurado === true, 'CADASTRO_CLIENTES_FILE_ID não está configurado no GAS');
+    return `API v${versao}`;
   });
 
   await teste('última coleta responde', async () => {
@@ -174,13 +156,22 @@ async function confirmar() {
 
   const marca = Date.now().toString(36);
   const idPonto = `TESTE-${marca}`;
+  const idPj = `TESTE-PJ-${marca}`;
   const chave = `TESTE-ROT-${marca}`;
   const agora = Date.now();
   const em = minutosAtras => new Date(agora - minutosAtras * 60000).toISOString();
   const ponto = (cliente, editadoEm, origem = 'testar-gas', extra = {}) => ({
     id_rota: idPonto, cliente, logradouro: 'Rua de Teste', numero: '1', cep: '01001000', telefone1: '48999990000',
-    roteiro: chave, ordem: 1, ativo: 1, excluido: 0, editado_em: editadoEm, origem, ...extra
+    roteiro: chave, ordem: 1, ativo: 1, excluido: 0, editado_em: editadoEm, origem, pj_id: idPj, endereco_proprio: 1, ...extra
   });
+
+  await teste('grava uma PJ no arquivo de clientes', async () => {
+    const r = await gravar({ action: 'clientesSync', token, operacoes: [{ opId: `teste-${marca}-pj`, tipo: 'pj', id: idPj, revBase: 0,
+      dados: { id: idPj, nome: 'PJ de teste', ativo: 1 } }] });
+    exigir(r.ok, r.error || 'falhou (CADASTRO_CLIENTES_FILE_ID aponta para um arquivo acessível?)');
+    exigir((r.aceitas || []).includes(`teste-${marca}-pj`), 'a PJ de teste não foi aceita');
+    return idPj;
+  }, { precisaToken: true, precisaEscrever: true });
 
   await teste('grava um ponto e outro aparelho o recebe', async () => {
     const r = await sincronizar({ origem: 'testar-gas', roteiros: [{ chave, nome: chave, tipo_residuo: 'Teste', apelidos: [], editado_em: em(10), origem: 'testar-gas' }],

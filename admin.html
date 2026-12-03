@@ -157,7 +157,6 @@
                     <a href="agendamentos.html">📅 Agendamentos</a>
                     <a href="whatsapp-sender.html">📲 WhatsApp</a>
                     <span class="active">⚙️ Admin</span>
-                    <a href="ajuda-integracao-access.html" target="_blank">🔄 Integração Access</a>
                     <a href="ajuda-coleta.html" target="_blank">❓ Ajuda</a>
                 </nav>
             </div>
@@ -170,7 +169,7 @@
             <!-- MIGRACAO LEGADA -->
             <div class="card">
                 <h2>📦 Migração de Dados Legados</h2>
-                <p>Absorva logradouros do sistema antigo (Access) diretamente para o banco de dados local.</p>
+                <p>Absorva logradouros de um CSV do sistema antigo diretamente para o banco de dados local.</p>
 
                 <div class="import-zone" onclick="document.getElementById('legacyLogradouros').click()">
                     <input type="file" id="legacyLogradouros" style="display: none" accept=".csv">
@@ -184,7 +183,7 @@
             <!-- SINCRONIZACAO GOOGLE -->
             <div class="card">
                 <h2>☁️ Sincronização Google</h2>
-                <p>Transfira os dados locais para a nuvem (Google Sheets) para que outros dispositivos na rede possam acessar os roteiros atualizados. Rotas e pontos são atualizados automaticamente a partir do arquivo na pasta do Google Drive.</p>
+                <p>Compartilha pela nuvem (Google Apps Script) as coletas e o cadastro de clientes, paradas e roteiros com os outros dispositivos. O cadastro é mantido só pelo app.</p>
 
                 <div class="sync-status">
                     <div class="status-dot status-offline" id="syncStatusDot"></div>
@@ -196,12 +195,9 @@
 
                 <div style="display: flex; flex-direction: column; gap: 10px;">
                     <input type="text" id="gasUrl" placeholder="URL do Web App do Google Apps Script">
-                    <input type="password" id="gasRouteToken" placeholder="Token para alterações de roteiros">
+                    <input type="password" id="gasRouteToken" placeholder="Token do cadastro compartilhado">
                     <input type="text" id="deviceApelido" placeholder="Apelido deste dispositivo (ex.: Tablet Caminhão 07)">
-                    <span class="gas-version-status" id="routeChangesStatus">Alterações de roteiros: verificando...</span>
-                    <a href="ajuda-integracao-access.html" target="_blank" style="color: var(--accent); font-size: 0.9rem;">
-                        ❓ Como enviar alterações de roteiros para o Access
-                    </a>
+                    <span class="gas-version-status" id="tokenStatus">Token do cadastro: verificando...</span>
                 </div>
 
                 <div style="display: flex; flex-direction: column; gap: 6px;">
@@ -211,7 +207,7 @@
                 </div>
 
                 <div style="display: flex; gap: 10px;">
-                    <button class="btn btn-primary" style="flex: 1;" onclick="checkDriveUpdate()">Verificar agora</button>
+                    <button class="btn btn-primary" style="flex: 1;" onclick="verificarSincronizacao()">Verificar agora</button>
                     <button class="btn btn-outline" onclick="backupSQLite()">Backup Local</button>
                 </div>
             </div>
@@ -235,8 +231,8 @@
                         <span id="statPendingSyncCount" style="font-family: 'JetBrains Mono'; color: var(--accent);">0</span>
                     </div>
                     <div style="display: flex; justify-content: space-between; font-size: 0.9rem; margin-top: 8px;">
-                        <span>Alterações de Roteiro Pendentes:</span>
-                        <span id="statPendingRouteCount" style="font-family: 'JetBrains Mono'; color: var(--accent);">0</span>
+                        <span>Alterações de Cadastro Pendentes:</span>
+                        <span id="statPendingCadastroCount" style="font-family: 'JetBrains Mono'; color: var(--accent);">0</span>
                     </div>
                 </div>
 
@@ -269,7 +265,6 @@
             getGasStatus,
             getGasRouteToken,
             setGasRouteToken,
-            syncPendingRoteiroChanges,
             syncCadastro,
             REQUIRED_GAS_API_VERSION
         } from './google-sync.js';
@@ -282,7 +277,7 @@
             document.getElementById('gasUrl').value = getGasUrl();
             document.getElementById('gasUrl').onchange = (e) => {
                 setGasUrl(e.target.value.trim());
-                window.checkDriveUpdate();
+                window.verificarSincronizacao();
             };
             document.getElementById('deviceApelido').value = getApelido();
             document.getElementById('deviceApelido').onchange = (e) => {
@@ -291,13 +286,13 @@
             document.getElementById('gasRouteToken').value = getGasRouteToken();
             document.getElementById('gasRouteToken').onchange = (e) => {
                 setGasRouteToken(e.target.value.trim());
-                window.checkDriveUpdate();
+                window.verificarSincronizacao();
             };
 
             // File listeners
             document.getElementById('legacyLogradouros').onchange = handleLogradourosFile;
 
-            checkDriveUpdate();
+            verificarSincronizacao();
         }
 
         async function handleLogradourosFile(e) {
@@ -326,68 +321,45 @@
             document.getElementById('statPointsCount').textContent = pCount;
             document.getElementById('statCollectsCount').textContent = cCount;
             document.getElementById('statPendingSyncCount').textContent = db.getUnsyncedColetas().length;
-            document.getElementById('statPendingRouteCount').textContent = db.getPendingRoteiroChangesCount();
+            document.getElementById('statPendingCadastroCount').textContent =
+                db.getCadastroPendenteCount() + db.listarOperacoesCadastroPendentes().length;
         }
 
-        let driveUpdateGeneration = 0;
+        let syncGeneration = 0;
 
-        window.checkDriveUpdate = async () => {
-            const generation = ++driveUpdateGeneration;
-            const isCurrentGeneration = () => generation === driveUpdateGeneration;
+        window.verificarSincronizacao = async () => {
+            const generation = ++syncGeneration;
+            const isCurrentGeneration = () => generation === syncGeneration;
             const dot = document.getElementById('syncStatusDot');
             const text = document.getElementById('syncStatusText');
             const versionText = document.getElementById('gasVersionStatus');
-            const routeChangesText = document.getElementById('routeChangesStatus');
+            const tokenText = document.getElementById('tokenStatus');
 
             if (!getGasUrl()) {
                 dot.className = 'status-dot status-offline';
                 text.textContent = 'URL do Google Apps Script não configurada';
                 versionText.className = 'gas-version-status error';
                 versionText.textContent = 'API GAS: não configurada';
-                routeChangesText.className = 'gas-version-status error';
-                routeChangesText.textContent = 'Alterações de roteiros: URL não configurada';
+                tokenText.className = 'gas-version-status error';
+                tokenText.textContent = 'Token do cadastro: URL não configurada';
                 return;
             }
 
-            text.textContent = 'Verificando atualização...';
+            text.textContent = 'Sincronizando o cadastro...';
             versionText.className = 'gas-version-status';
             versionText.textContent = 'API GAS: verificando...';
-            routeChangesText.className = 'gas-version-status';
-            routeChangesText.textContent = 'Alterações de roteiros: verificando...';
+            tokenText.className = 'gas-version-status';
+            tokenText.textContent = 'Token do cadastro: verificando...';
 
             const errorResult = error => ({
                 ok: false,
                 error: typeof error === 'string' ? error : (error?.message || 'erro desconhecido')
             });
 
-            let gasStatus;
-            let routeSync;
-            const renderRouteStatus = () => {
-                if (!isCurrentGeneration()) return;
-                if (gasStatus?.ok && !gasStatus.routeChangesConfigured) {
-                    routeChangesText.className = 'gas-version-status error';
-                    routeChangesText.textContent = 'Alterações de roteiros: ROUTE_CHANGES_TOKEN não configurado no GAS';
-                } else if (!getGasRouteToken()) {
-                    routeChangesText.className = 'gas-version-status error';
-                    routeChangesText.textContent = 'Alterações de roteiros: informe o token neste app';
-                } else if (!routeSync) {
-                    return;
-                } else if (!routeSync.ok) {
-                    routeChangesText.className = 'gas-version-status error';
-                    routeChangesText.textContent = `Alterações de roteiros: ${routeSync.error || 'erro desconhecido'}`;
-                } else {
-                    routeChangesText.className = 'gas-version-status compatible';
-                    routeChangesText.textContent = routeSync.count
-                        ? `${routeSync.count} alteração(ões) aplicada(s) na planilha`
-                        : 'Alterações de roteiros: fila local sincronizada';
-                }
-            };
-
             const gasStatusTask = Promise.resolve()
                 .then(() => getGasStatus())
                 .catch(errorResult)
-                .then(result => {
-                    gasStatus = result;
+                .then(gasStatus => {
                     if (!isCurrentGeneration()) return gasStatus;
                     if (!gasStatus.ok) {
                         versionText.className = 'gas-version-status error';
@@ -399,67 +371,47 @@
                         versionText.className = 'gas-version-status compatible';
                         versionText.textContent = `API GAS v${gasStatus.apiVersion}: compatível`;
                     }
-                    renderRouteStatus();
+                    if (gasStatus.ok && !gasStatus.routeChangesConfigured) {
+                        tokenText.className = 'gas-version-status error';
+                        tokenText.textContent = 'Token do cadastro: ROUTE_CHANGES_TOKEN não configurado no GAS';
+                    } else if (!getGasRouteToken()) {
+                        tokenText.className = 'gas-version-status error';
+                        tokenText.textContent = 'Token do cadastro: informe o token neste app';
+                    } else if (gasStatus.ok) {
+                        tokenText.className = 'gas-version-status compatible';
+                        tokenText.textContent = 'Token do cadastro: configurado';
+                    } else {
+                        tokenText.className = 'gas-version-status';
+                        tokenText.textContent = 'Token do cadastro: GAS indisponível';
+                    }
                     return gasStatus;
                 });
 
-            const routeSyncTask = Promise.resolve()
-                .then(() => syncPendingRoteiroChanges(db))
-                .catch(errorResult)
-                .then(result => {
-                    routeSync = result;
-                    renderRouteStatus();
-                    return routeSync;
-                });
-
-            const slowDriveNotice = setTimeout(() => {
+            const slowNotice = setTimeout(() => {
                 if (!isCurrentGeneration()) return;
                 dot.className = 'status-dot status-offline';
-                text.textContent = 'A atualização do cadastro continua em segundo plano';
+                text.textContent = 'A sincronização do cadastro continua em segundo plano';
             }, 10000);
 
-            const driveStatusTask = Promise.resolve()
-                .then(async () => {
-                    const cadastro = await syncCadastro(db, { importarCsv: true });
-                    if (cadastro.migrado) return { ...cadastro, atualizadoCadastro: cadastro.ok };
-                    return cadastro.csv || cadastro;
-                })
-                .catch(error => ({ checked: true, updated: false, ...errorResult(error) }))
+            const cadastroTask = Promise.resolve()
+                .then(() => syncCadastro(db))
+                .catch(errorResult)
                 .then(result => {
-                    clearTimeout(slowDriveNotice);
+                    clearTimeout(slowNotice);
                     if (!isCurrentGeneration()) return;
-
-                    if (result.error) {
+                    if (!result.ok) {
                         dot.className = 'status-dot status-offline';
-                        text.textContent = `Erro ao atualizar o cadastro: ${result.error}`;
-                        return;
+                        text.textContent = `Erro ao sincronizar o cadastro: ${result.error || 'erro desconhecido'}`;
+                    } else {
+                        dot.className = 'status-dot status-online';
+                        text.textContent = result.recebidos
+                            ? `Cadastro compartilhado atualizado: ${result.recebidos} registro(s) recebido(s)`
+                            : 'Cadastro compartilhado em dia';
                     }
-
-                    if (result.warning) {
-                        dot.className = 'status-dot status-offline';
-                        text.textContent = result.warning;
-                        return;
-                    }
-
-                    dot.className = 'status-dot status-online';
-                    // Aviso nao-fatal: idRotas que a fonte trouxe duplicados com
-                    // telefone divergente (last-wins ja resolveu). Nao entra no
-                    // canal result.warning de proposito, para nao derrubar a fila
-                    // do WhatsApp nem marcar o sync como incompleto.
-                    const conflitos = Array.isArray(result.conflitosIdRota) ? result.conflitosIdRota : [];
-                    const avisoConflitos = conflitos.length
-                        ? ` · ${conflitos.length} ponto(s) com telefone divergente na fonte, usado o último (idRota: ${conflitos.slice(0, 8).join(', ')}${conflitos.length > 8 ? '…' : ''})`
-                        : '';
-                    text.textContent = (result.atualizadoCadastro
-                        ? 'Cadastro compartilhado atualizado'
-                        : result.updated
-                        ? `Atualizado agora: ${result.roteiros} roteiros, ${result.clientes} pontos${result.pulados ? ` (${result.pulados} pulado(s) por alteração pendente)` : ''}`
-                        : 'Rotas e pontos já estão atualizados') + avisoConflitos;
-
                     updateStats();
                 });
 
-            await Promise.all([gasStatusTask, routeSyncTask, driveStatusTask]);
+            await Promise.all([gasStatusTask, cadastroTask]);
         };
 
         window.backupSQLite = () => db.downloadDatabase();

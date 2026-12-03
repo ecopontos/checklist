@@ -16,6 +16,3 @@ package-lock.json
 .clasprc.json
 config.local.js
 .playwright-mcp/
-legado/*.accdb
-legado/*.xlsx
-legado/*.csv

@@ -97,7 +97,8 @@ async function loadModule(context, filename) {
   orderedIds.splice(10, 0, '120');
   const applied = db.applyRoteiroOrder(routeId, orderedIds);
   assert.strictEqual(applied.count, 110);
-  assert.strictEqual(db.getPendingRoteiroChangesCount(), 110);
+  const pendentesAntes = db.getCadastroPendenteCount();
+  assert.ok(pendentesAntes >= 110, 'pontos reordenados ficam pendentes no cadastro compartilhado');
 
   const reordered = db.getClientesByRoteiro(routeId);
   assert.strictEqual(String(reordered[10].id_rota), '120');
@@ -105,21 +106,11 @@ async function loadModule(context, filename) {
 
   const noChanges = db.applyRoteiroOrder(routeId, orderedIds);
   assert.strictEqual(noChanges.count, 0);
-  assert.strictEqual(db.getPendingRoteiroChangesCount(), 110);
+  assert.strictEqual(db.getCadastroPendenteCount(), pendentesAntes);
   assert.throws(
     () => db.applyRoteiroOrder(routeId, [...orderedIds.slice(0, 119), '118']),
     /ausentes ou duplicados/
   );
-
-  syncModule.setGasUrl('https://example.test/exec');
-  syncModule.setGasRouteToken('token-test-route-order');
-  const syncResult = await syncModule.syncPendingRoteiroChanges(db);
-  assert.strictEqual(syncResult.ok, true);
-  assert.strictEqual(syncResult.count, 110);
-  assert.strictEqual(syncResult.pending, 0);
-  assert.strictEqual(requests.length, 2);
-  assert.strictEqual(requests[0].changes.length, 100);
-  assert.strictEqual(requests[1].changes.length, 10);
 
   const html = fs.readFileSync('roteiros.html', 'utf8');
   const moduleMatch = html.match(/<script type="module">([\s\S]*?)<\/script>/);
@@ -129,7 +120,7 @@ async function loadModule(context, filename) {
   assert.match(html, /id="btnOrganizeRoute"/);
   assert.match(html, /id="organizeModal"/);
 
-  console.log('Reordenação em lote, fila multibatch e sintaxe: OK');
+  console.log('Reordenação em lote, pendência no cadastro e sintaxe: OK');
 })().catch(error => {
   console.error(error);
   process.exit(1);

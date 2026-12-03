@@ -2,7 +2,7 @@ const assert = require('assert');
 const fs = require('fs');
 const vm = require('vm');
 
-assert.match(fs.readFileSync('google-sync.js', 'utf8'), /REQUIRED_GAS_API_VERSION = 12/);
+assert.match(fs.readFileSync('google-sync.js', 'utf8'), /REQUIRED_GAS_API_VERSION = 18/);
 
 function output(context, fn, arg) { return JSON.parse(context[fn](arg).value); }
 

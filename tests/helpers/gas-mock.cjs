@@ -43,15 +43,19 @@ class Sheet {
   setFrozenRows() {}
 }
 
-function harness({ token = 'token-cadastro-teste-1234567890', migrado = false } = {}) {
+// O cadastro já nasce com uma PJ ativa ('pj-teste'): toda parada precisa de PJ.
+const PJ_TESTE = { id: 'pj-teste', nome: 'PJ Teste', ativo: 1, rev: 1,
+  criado_em: '2026-01-01T00:00:00.000Z', atualizado_em: '2026-01-01T00:00:00.000Z' };
+
+function harness({ token = 'token-cadastro-teste-1234567890' } = {}) {
   const sheets = new Map();
-  let content = JSON.stringify({schemaVersion:1,rev:0,pjs:[],pfs:[],vinculos:[],recibos:[]});
+  let content = JSON.stringify({schemaVersion:1,rev:0,pjs:[PJ_TESTE],pfs:[],vinculos:[],recibos:[]});
   const spreadsheet = {
     getSheetByName: n => sheets.get(n) || null,
     insertSheet: n => { const s = new Sheet(); sheets.set(n, s); return s; }
   };
   const context = vm.createContext({ console, JSON, Date, Number, String, Boolean, Array, Object, Math, isFinite, isNaN,
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => ({ CADASTRO_CLIENTES_MIGRADO: migrado ? 'true' : '', CADASTRO_CLIENTES_FILE_ID: 'clientes', SPREADSHEET_ID: 'ss', ROUTE_CHANGES_TOKEN: token })[k] || '' }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => ({ CADASTRO_CLIENTES_FILE_ID: 'clientes', SPREADSHEET_ID: 'ss', ROUTE_CHANGES_TOKEN: token })[k] || '' }) },
     DriveApp: { getFileById: () => ({getBlob: () => ({getDataAsString: () => content}), setContent: value => {content = value;}}) },
     SpreadsheetApp: { openById: () => spreadsheet },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
@@ -62,4 +66,4 @@ function harness({ token = 'token-cadastro-teste-1234567890', migrado = false } 
   return { context, sheets, sync, token };
 }
 
-module.exports = { harness, Sheet };
+module.exports = { harness, Sheet, PJ_TESTE };

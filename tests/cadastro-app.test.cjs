@@ -62,7 +62,6 @@ test('novo ponto ganha id APP-UUID, vai para o fim do roteiro e pode ser reorden
   assert.throws(() => db.criarPonto({ cliente: '', roteiroId: rid }), /nome do cliente/);
   const r = db.applyRoteiroOrder(rid, [novo, '1', '2', outro]);
   assert.equal(r.count > 0, true);
-  assert.equal(db.getPendingRoteiroChangesCount(), 2, 'so os pontos do Access entram na fila de sincronizacao');
 });
 
 test('ponto excluido nao volta na importacao; com coletas so pode ser inativado', async () => {
@@ -97,23 +96,6 @@ test('roteiro: criar, renomear com alias e tipo de residuo preservado na importa
   assert.equal(db.getRoteiros().find(x => x.id === sat.id).tipo_residuo, 'Organicos');
   assert.equal(ponto(db, '9').roteiro_nome, 'SAT-01', 'ponto novo do Access cai no roteiro renomeado');
   assert.equal(r.preservados, 1);
-});
-
-test('exporta o CSV legado e reimporta sem perder dados', async () => {
-  const db = await setup();
-  db.importRoteirosCsv(csv(linha(1, 'SAT01', '"Cliente; com ""aspas"""', 1)));
-  const novo = db.criarPonto({ cliente: 'Do app', roteiroId: ponto(db, '1').roteiro_id, logradouro: 'Rua Nova', numero: '7' });
-  const exportado = db.exportRoteirosCsv();
-  assert.match(exportado, /^Fonte;idRota;Inativo;Ordem;Roteiro;Cliente;logradouro;Número;CEP;Complemento;Telefone1;Telefone2;TipoResiduo\r\n/);
-  assert.match(exportado, /"Cliente; com ""aspas"""/);
-  assert.match(exportado, /;1,00;SAT01;/);
-
-  const outro = await setup();
-  const r = outro.importRoteirosCsv(exportado);
-  assert.equal(r.clientes, 2);
-  assert.equal(ponto(outro, novo).cliente, 'Do app');
-  assert.equal(ponto(outro, novo).logradouro, 'Rua Nova');
-  assert.equal(ponto(outro, '1').cliente, 'Cliente; com "aspas"');
 });
 
 test('id_rota so aceita letras, numeros, ponto, hifen e sublinhado (ate 64)', async () => {

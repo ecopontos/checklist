@@ -1,5 +1,5 @@
 import db, { newUuid } from './database.js';
-import { sendChecklistToDrive, getUltimaColeta, getUltimasQuantidades, getLastRoteirosDriveSyncLabel, syncNovidadesRoteiro } from './google-sync.js';
+import { sendChecklistToDrive, getUltimaColeta, getUltimasQuantidades, getLastCadastroSyncLabel, syncNovidadesRoteiro } from './google-sync.js';
 import { listarNovidades, desenharResumoNovidades, tituloNovidades } from './roteiro-novidades.js';
 import { operationalToday, validCivilDate } from './dashboard-metrics.js';
 import { startColetaSync } from './coleta-sync.js';
@@ -34,7 +34,7 @@ export function validOperationDate(value, today = operationalToday()) {
 
 async function init() {
     await db.init();
-    document.getElementById('syncFreshness').textContent = getLastRoteirosDriveSyncLabel();
+    document.getElementById('syncFreshness').textContent = getLastCadastroSyncLabel();
 
     const routeSelect = document.getElementById('routeSelect');
     const idSearch = document.getElementById('idSearch');

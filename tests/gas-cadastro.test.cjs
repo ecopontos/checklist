@@ -6,19 +6,19 @@ const { harness, Sheet } = require('./helpers/gas-mock.cjs');
 const T = (min) => new Date(Date.UTC(2026, 9, 1, 12, min)).toISOString();
 const ponto = (id, over = {}) => ({ id_rota: id, cliente: `Cliente ${id}`, logradouro: 'Rua A', numero: '10', complemento: '',
   cep: '01001000', telefone1: '48999990000', telefone2: '', roteiro: 'SAT01', ordem: 1, ativo: 1, excluido: 0,
-  editado_em: T(0), origem: 'dev-a', ...over });
+  editado_em: T(0), origem: 'dev-a', pj_id: 'pj-teste', ...over });
 const roteiro = (chave, over = {}) => ({ chave, nome: chave, tipo_residuo: 'Vidro', apelidos: [], editado_em: T(0), origem: 'dev-a', ...over });
 
-test('modo migrado exige PJ e gravações de clientes antigos preservam vínculo e endereço próprio', () => {
-  const h = harness({ migrado: true });
+test('parada exige PJ e gravações de clientes antigos preservam vínculo e endereço próprio', () => {
+  const h = harness();
   const op = { opId: 'op', tipo: 'pj', id: 'empresa', revBase: 0, dados: { id: 'empresa', nome: 'Empresa', ativo: 1 } };
   assert.equal(JSON.parse(h.context.clientesSync_({ token: h.token, operacoes: [op] }).value).ok, true);
-  const invalido = h.sync({ pontos: [ponto('sem-pj'), ponto('orfao', { pj_id: 'inexistente' })] });
+  const invalido = h.sync({ pontos: [ponto('sem-pj', { pj_id: '' }), ponto('orfao', { pj_id: 'inexistente' })] });
   assert.deepEqual(invalido.accepted.pontos, []);
   assert.match(invalido.invalid.pontosMotivos[0].motivo, /PJ/);
   assert.deepEqual(h.sync({ pontos: [ponto('p1', { pj_id: 'empresa', endereco_proprio: 1, logradouro: 'Rua operacional' })] }).accepted.pontos, ['p1']);
 
-  h.sync({ pontos: [ponto('p1', { editado_em: T(1), ordem: 5, logradouro: 'Rua desatualizada' })] });
+  h.sync({ pontos: [ponto('p1', { editado_em: T(1), ordem: 5, logradouro: 'Rua desatualizada', pj_id: undefined, endereco_proprio: undefined })] });
   const [atual] = h.sync({ since: 0 }).pontos;
   assert.equal(atual.pj_id, 'empresa');
   assert.equal(atual.endereco_proprio, 1);
@@ -87,8 +87,9 @@ test('registro invalido e descartado sozinho, sem derrubar o lote', () => {
   const r = h.sync({ pontos: [ponto('APP-1'), ponto('x y z'), ponto('APP-3', { cliente: '' }), ponto('APP-4', { ordem: 'abc' }),
     ponto('APP-5', { cliente: 'x'.repeat(300) }), ponto('APP-6', { editado_em: 'ontem' })] });
   assert.equal(r.ok, true);
-  assert.deepEqual([...r.accepted.pontos], ['APP-1']);
-  assert.equal(r.invalid.pontos.length, 5);
+  // Sem nome, a parada recebe o nome da PJ; os outros quatro são inválidos de fato.
+  assert.deepEqual([...r.accepted.pontos], ['APP-1', 'APP-3']);
+  assert.equal(r.invalid.pontos.length, 4);
 });
 
 test('relogio adiantado nao vence conflitos para sempre', () => {
@@ -161,7 +162,7 @@ test('paginacao nao parte um grupo de mesma revisao', () => {
 });
 
 test('carga importa todos os pontos quando uma revisão ultrapassa 1500 linhas', () => {
-  const h = harness({ migrado: true });
+  const h = harness();
   const sh = new Sheet();
   sh.rows = [Array.from(h.context.CADASTRO_PONTOS_HEADERS)];
   for (let i = 1; i <= 1502; i++) {
@@ -227,7 +228,7 @@ test('clientes mantém operações independentes e falha de leitura não sobresc
   const r = call([op('ligacao','vinculo',{pj_id:'a',pf_id:'ausente'}),op('b','pf',{nome:'B'})]);
   assert.deepEqual(r.aceitas,['b']);
   assert.equal(r.invalidas[0].opId,'ligacao');
-  assert.equal(r.pjs[0].nome,'A');
+  assert.equal(r.pjs.find(p => p.id === 'a').nome,'A');
   let gravacoes = 0;
   h.context.DriveApp.getFileById = () => ({getBlob:() => ({getDataAsString:() => 'arquivo incompleto'}),setContent:() => gravacoes++});
   assert.equal(call([op('c','pj',{nome:'C'})]).ok,false);

@@ -37,7 +37,7 @@ window.getTipoResiduoPorRoteiro = function (roteiroNome) {
 
 // Escolhe, entre as opcoes de tipo de residuo do checklist (ex.: "Vidros",
 // "Organicos"), a que corresponde ao tipo guardado no roteiro (ex.: "Vidro" ou
-// o texto longo do Access "Reciclaveis Organico (Restos de Alimentos)").
+// o texto longo do cadastro antigo "Reciclaveis Organico (Restos de Alimentos)").
 // Ignora acentos e maiusculas e aceita plural/singular. Devolve '' se nenhuma
 // opcao corresponde; quem chama decide o que fazer.
 window.escolherOpcaoTipoResiduo = function (opcoes, tipo) {

@@ -29,6 +29,6 @@
 
 ## Cadastro editado no app
 
-- O app é o dono de clientes e roteiros. O que é criado ou editado nele (`editado_em`) **nunca** é sobrescrito pela importação do CSV do Access, nem pela automática nem pela manual, a menos que se marque "Sobrescrever" na importação manual. Pontos excluídos no app também não voltam.
-- Pontos novos recebem ids `APP-n` e roteiros renomeados mantêm o nome antigo como apelido (`roteiro_alias`). "Exportar CSV" gera o arquivo no formato do Access (`;`, ordem `1,00`, BOM) e reimporta sem perdas.
-- **Compartilhado entre aparelhos pelo GAS v14 ou posterior (atual: v15)** (`cadastroSync`, ver `gas/README.md`): pontos `APP-n`, edições de pontos do Access, ordem, roteiros criados/renomeados e exclusões. Vence a edição mais recente. Roda ao abrir o início e a tela de Roteiros, após cada alteração e no botão da tela Admin. Sem um GAS v14 ou posterior publicado, ou sem URL/token, o cadastro continua funcionando só no aparelho e as alterações ficam pendentes.
+- O app é a única fonte do cadastro de clientes (PJ e PF), paradas e roteiros; não há importação automática de outra base. O que é criado ou editado nele (`editado_em`) **nunca** é sobrescrito pela importação manual de CSV, a menos que se marque "Sobrescrever". Pontos excluídos no app também não voltam.
+- Paradas novas exigem uma PJ, recebem ids `APP-n`, e roteiros renomeados mantêm o nome antigo como apelido (`roteiro_alias`).
+- **Compartilhado entre aparelhos pelo GAS v18 ou posterior** (`cadastroSync` e `clientesSync`, ver `gas/README.md`): PJs, PFs, paradas, ordem, roteiros criados/renomeados e exclusões. Vence a edição mais recente. Roda ao abrir o início e a tela de Roteiros, após cada alteração e no botão da tela Admin. Sem o GAS publicado, ou sem URL/token, o cadastro continua funcionando só no aparelho e as alterações ficam pendentes.

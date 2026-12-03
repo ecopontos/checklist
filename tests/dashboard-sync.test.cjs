@@ -22,10 +22,8 @@ async function dashboard(overrides = {}, now = '2026-09-17T15:00:00Z') {
     localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: k => storage.delete(k) },
     indexedDB: fakeIndexedDB(), navigator: { locks: originLocks() },
     initSqlJs: () => require('../vendor/sql-wasm.js')({ locateFile: file => path.resolve('vendor', file) }),
-    getLastRoteirosDriveSyncLabel: () => 'Hoje',
-    checkAndImportRoteiros: async () => ({ checked: true, updated: false }),
-    syncPendingRoteiroChanges: async () => ({ ok: true, pending: 0 }),
-    syncPendingClienteChanges: async () => ({ ok: true, pending: 0 }),
+    getLastCadastroSyncLabel: () => 'Hoje',
+    syncCadastro: async () => ({ ok: true, pendentes: 0 }),
     syncPendingColetas: async () => ({ ok: true, pending: 0 }),
     getGasStatus: async () => ({ ok: true, apiVersion: 9 }),
     getAgendamentos: async () => ({ ok: true, data: [] }),
@@ -79,7 +77,7 @@ test('todos os indicadores usam remoto mais pendencias deduplicadas por sync_id'
 
 test('falhas nao viram sucesso e fallback local fica identificado', async () => {
   const fail = async () => ({ ok: false, error: 'Sem conexao' });
-  const d = await dashboard({ getHistoricoColetas: fail, getGasStatus: fail, getAgendamentos: fail, syncPendingClienteChanges: fail });
+  const d = await dashboard({ getHistoricoColetas: fail, getGasStatus: fail, getAgendamentos: fail, syncCadastro: fail });
   await d.run('init()');
   assert.doesNotMatch(d.els.get('syncDetail').textContent, /Todos os dados carregados/);
   assert.match(d.els.get('syncSpinner').className, /error/);
@@ -105,17 +103,17 @@ test('agenda futura aparece mesmo sem registros hoje', async () => {
   assert.match(d.els.get('schedulesTable').innerHTML, /Amanha/);
 });
 
-test('envia coletas antes do historico e atualiza KPIs depois do CSV', async () => {
+test('envia coletas antes do historico e atualiza KPIs depois do cadastro', async () => {
   const calls = [];
   const d = await dashboard({
     syncPendingColetas: async () => { calls.push('push'); return { ok: true, pending: 0 }; },
     getHistoricoColetas: async () => { calls.push('pull'); return { ok: true, data: [] }; },
-    checkAndImportRoteiros: async db => {
+    syncCadastro: async db => {
       await new Promise(resolve => setImmediate(resolve));
       db.addRoteiro('NOVO');
       db.db.run("INSERT INTO clientes (id_rota, cliente, roteiro_id, ativo) VALUES ('novo', 'Novo cliente', ?, 1)", [db.getRoteiros()[0].id]);
       db.addRoteiro('VAZIO');
-      return { checked: true, updated: true };
+      return { ok: true, recebidos: 2 };
     }
   });
   await d.run('init()');
@@ -125,8 +123,8 @@ test('envia coletas antes do historico e atualiza KPIs depois do CSV', async () 
   assert.ok(d.intervals.length > 0);
 });
 
-test('falha de fila ou CSV impede sucesso mesmo com consultas remotas boas', async () => {
-  const d = await dashboard({ syncPendingRoteiroChanges: async () => ({ ok: false, error: 'Fila bloqueada' }) });
+test('falha do cadastro impede sucesso mesmo com consultas remotas boas', async () => {
+  const d = await dashboard({ syncCadastro: async () => ({ ok: false, error: 'Fila bloqueada' }) });
   await d.run('init()');
   assert.match(d.els.get('syncSpinner').className, /error/);
   assert.match(d.els.get('syncDetail').textContent, /Fila bloqueada/);

@@ -8,14 +8,19 @@ const { Sheet } = require('./gas-mock.cjs');
 function ambiente({ props = { SPREADSHEET_ID: 'ss-teste', AMBIENTE_TESTE: 'sim' }, sheets = new Map() } = {}) {
   const properties = new Map(Object.entries(props));
   const folders = new Map();
+  const files = new Map();
   let nextFolder = 1;
+  let nextFile = 1;
   const novaPasta = () => {
     const id = `pasta-${nextFolder++}`;
     const arquivos = [];
     const pasta = { id, arquivos, getId: () => id,
       getFilesByName: nome => { const achados = arquivos.filter(a => a.nome === nome); let i = 0; return { hasNext: () => i < achados.length, next: () => achados[i++] }; },
-      createFile: blob => { const arquivo = { nome: blob.nome, texto: blob.texto, getLastUpdated: () => new Date('2026-10-01T12:00:00Z'),
-        getBlob: () => ({ getBytes: () => Array.from(Buffer.from(blob.texto)), getDataAsString: () => blob.texto }) }; arquivos.push(arquivo); return arquivo; } };
+      createFile: blob => { const fileId = `arquivo-${nextFile++}`;
+        const arquivo = { id: fileId, nome: blob.nome, texto: blob.texto, getId: () => fileId, getLastUpdated: () => new Date('2026-10-01T12:00:00Z'),
+          setContent(texto) { arquivo.texto = texto; return arquivo; },
+          getBlob: () => ({ getBytes: () => Array.from(Buffer.from(arquivo.texto)), getDataAsString: () => arquivo.texto }) };
+        arquivos.push(arquivo); files.set(fileId, arquivo); return arquivo; } };
     folders.set(id, pasta);
     return pasta;
   };
@@ -33,11 +38,11 @@ function ambiente({ props = { SPREADSHEET_ID: 'ss-teste', AMBIENTE_TESTE: 'sim' 
       // Só o formato 'yyyy-MM-dd' é usado pelo GAS nas coletas.
       formatDate: date => new Date(date).toISOString().slice(0, 10) },
     DriveApp: { createFolder: () => novaPasta(), getFolderById: id => { if (!folders.has(id)) throw new Error('pasta inexistente'); return folders.get(id); },
-      getFileById: () => { throw new Error('sem acesso'); } },
+      getFileById: id => { if (!files.has(id)) throw new Error('sem acesso'); return files.get(id); } },
     Logger: { log: m => logs.push(m) } });
   vm.runInContext(fs.readFileSync('gas/Code.gs', 'utf8'), context);
   vm.runInContext(fs.readFileSync('gas-teste/PrepararTeste.gs', 'utf8'), context);
-  return { context, properties, sheets, folders, logs };
+  return { context, properties, sheets, folders, files, logs };
 }
 
 module.exports = { ambiente };

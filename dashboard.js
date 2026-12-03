@@ -1,6 +1,6 @@
 import db from './database.js';
 import { buildDashboardMetrics, operationalToday, scheduleWindow } from './dashboard-metrics.js';
-import { getLastRoteirosDriveSyncLabel, getGasStatus, getAgendamentos, getHistoricoColetas, syncPendingColetas, syncPendingRoteiroChanges, syncPendingClienteChanges, checkAndImportRoteiros } from './google-sync.js';
+import { getLastCadastroSyncLabel, getGasStatus, getAgendamentos, getHistoricoColetas, syncPendingColetas, syncCadastro } from './google-sync.js';
 
 const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 const LAST_HISTORY_PULL = 'app3_last_history_pull';
@@ -56,7 +56,7 @@ function renderKPIs(model) {
     el('kpiPoints').textContent = (sql('SELECT COUNT(*) FROM clientes WHERE ativo = 1')[0]?.[0] || 0).toLocaleString('pt-BR');
     el('kpiRoutes').textContent = sql(`SELECT COUNT(*) FROM roteiros r WHERE EXISTS
         (SELECT 1 FROM clientes cl WHERE cl.roteiro_id = r.id AND cl.ativo = 1)`)[0]?.[0] || 0;
-    el('kpiPointsDelta').textContent = getLastRoteirosDriveSyncLabel();
+    el('kpiPointsDelta').textContent = getLastCadastroSyncLabel();
     el('kpiAttendances').textContent = totals.attendances.toLocaleString('pt-BR');
     el('kpiCollects').textContent = totals.collections.toLocaleString('pt-BR');
     el('kpiContainers').textContent = totals.containers.toLocaleString('pt-BR');
@@ -123,9 +123,9 @@ function renderQuality(model) {
     el('qualitySummary').style.color = quality.excludedRecords || quality.unreported ? 'var(--warning)' : 'var(--text-dim)';
 }
 function renderSyncStatus() {
-    el('syncRede').textContent = getLastRoteirosDriveSyncLabel();
+    el('syncRede').textContent = getLastCadastroSyncLabel();
     const pending = db.getUnsyncedColetas().length;
-    const changes = db.getPendingRoteiroChangesCount() + db.getPendingClienteChangesCount();
+    const changes = db.getCadastroPendenteCount() + db.listarOperacoesCadastroPendentes().length;
     for (const [id, count] of [['syncPendingColetas', pending], ['syncPendingChanges', changes]]) {
         el(id).textContent = count;
         el(id).style.color = count ? 'var(--warning)' : 'var(--success)';
@@ -228,11 +228,7 @@ async function updateDashboard() {
         }
     }
     try {
-        // Importar antes de enviar preserva a proteção das alterações pendentes
-        // contra um CSV que ainda não recebeu a confirmação do Access.
-        await step('Cadastros do Drive', () => checkAndImportRoteiros(db));
-        await step('Roteiros', () => syncPendingRoteiroChanges(db));
-        await step('Clientes', () => syncPendingClienteChanges(db));
+        await step('Cadastro', () => syncCadastro(db));
         await step('Coletas', () => syncPendingColetas(db));
         await step('Histórico', fetchConsolidatedColetas);
         renderAll();

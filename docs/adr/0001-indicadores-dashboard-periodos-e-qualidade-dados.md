@@ -155,7 +155,7 @@ critérios operacionais formalizados posteriormente.
 | Resumo por mês | Exibir doze meses consecutivos com atendimentos, coletas com retirada, recipientes, atendimentos com intercorrência e taxa. Identificar meses parciais. |
 | Atualização dos dados | Reunir conexão, última consulta bem-sucedida, origem do cadastro, pendências de envio e erros. Versão da API ficará em detalhes técnicos. |
 
-Datas de atualização do CSV representam a geração do cadastro pelo Access; a
+A data da última sincronização do cadastro representa uma leitura pelo app, assim como a
 última consulta do histórico representa uma leitura pelo app. Nenhuma delas
 comprova que todas as coletas até aquele instante foram registradas.
 

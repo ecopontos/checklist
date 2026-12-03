@@ -1,5 +1,5 @@
 import db, { newUuid } from './database.js';
-import { getIntercorrenciasAtuais, checkAndImportRoteiros, syncCadastro } from './google-sync.js';
+import { getIntercorrenciasAtuais, syncCadastro } from './google-sync.js';
 import { buildWhatsappDestinations, buildWhatsappMessage, buildWhatsappQueue, summarizeWhatsappItems } from './whatsapp-campaign.js';
 
 let activeCampaign = null;
@@ -217,14 +217,8 @@ export function refreshWhatsappQueue() {
         try {
             const dias = currentPeriodDays();
             try { localStorage.setItem(PERIOD_STORAGE_KEY, String(dias)); } catch (_) { /* preferência é opcional */ }
-            const imported = await checkAndImportRoteiros(db);
-            if (imported.error || imported.warning || !imported.checked) {
-                throw new Error(imported.error || imported.warning || 'CSV do Drive não configurado');
-            }
-            if (imported.cadastroMigrado) {
-                const cadastro = await syncCadastro(db);
-                if (!cadastro.ok) throw new Error(cadastro.error || 'Não foi possível sincronizar o cadastro.');
-            }
+            const cadastro = await syncCadastro(db);
+            if (!cadastro.ok) throw new Error(cadastro.error || 'Não foi possível sincronizar o cadastro.');
             const result = await getIntercorrenciasAtuais(dias);
             if (!result?.ok || !Array.isArray(result.data)) throw new Error(result?.error || 'Resposta inválida da fonte');
             contactDirectory = db.getWhatsappContactDirectory();

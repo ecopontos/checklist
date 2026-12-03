@@ -290,7 +290,7 @@ class AppDatabase {
     }
 
     // O app é o dono do cadastro de clientes e roteiros. Tudo que for criado
-    // ou editado aqui recebe editado_em, e a importação do CSV do Access nunca
+    // ou editado aqui recebe editado_em, e a importação manual de CSV nunca
     // sobrescreve esses registros (ver importRoteirosRows).
     migrateCadastroSchema() {
         const addColumn = (table, column) => {
@@ -511,25 +511,9 @@ class AppDatabase {
                 dismissed_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS roteiro_change_outbox (
-                change_id TEXT PRIMARY KEY,
-                id_rota TEXT NOT NULL,
-                inativo INTEGER NOT NULL,
-                ordem REAL NOT NULL,
-                roteiro TEXT NOT NULL,
-                alterado_em TEXT NOT NULL,
-                origem TEXT NOT NULL,
-                sent_at TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS cliente_change_outbox (
-                change_id TEXT PRIMARY KEY,
-                id_cliente TEXT NOT NULL,
-                campos TEXT NOT NULL,
-                alterado_em TEXT NOT NULL,
-                origem TEXT NOT NULL,
-                sent_at TEXT
-            );
+            -- Filas antigas de alterações para o sistema legado, que deixou de existir.
+            DROP TABLE IF EXISTS roteiro_change_outbox;
+            DROP TABLE IF EXISTS cliente_change_outbox;
 
             CREATE TABLE IF NOT EXISTS logradouro_legado (
                 id_rota TEXT PRIMARY KEY,
@@ -870,8 +854,8 @@ class AppDatabase {
         });
     }
 
-    // Se a planilha nao trouxer logradouro (ela nunca traz — só o CSV legado do
-    // Access tem essa coluna), cai para o valor já salvo e, na falta dele, para
+    // Se a planilha nao trouxer logradouro (ela nunca traz — só o CSV legado
+    // tem essa coluna), cai para o valor já salvo e, na falta dele, para
     // o backfill legado persistido em logradouro_legado. Isso torna o backfill
     // independente da ordem entre o import do CSV e o primeiro sync de uma rota
     // nova vinda do Sheets.
@@ -1068,10 +1052,8 @@ class AppDatabase {
         if (ids.some(id => !currentById.has(id))) {
             throw new Error('A lista reordenada não corresponde ao roteiro selecionado.');
         }
-        // O Access só conhece o nome original do roteiro (a chave).
-        const routeResult = this.db.exec('SELECT COALESCE(chave, nome) FROM roteiros WHERE id = ?', [roteiroId]);
+        const routeResult = this.db.exec('SELECT 1 FROM roteiros WHERE id = ?', [roteiroId]);
         if (!routeResult.length) throw new Error('Roteiro não encontrado.');
-        const roteiroNome = String(routeResult[0].values[0][0]);
         const changed = ids.reduce((result, id, index) => {
             const cliente = currentById.get(id);
             const ordem = index + 1;
@@ -1083,11 +1065,6 @@ class AppDatabase {
 
         if (!changed.length) return { count: 0, changedIds: [] };
 
-        let origem = localStorage.getItem('app3_device_id');
-        if (!origem) {
-            origem = this._newChangeId();
-            localStorage.setItem('app3_device_id', origem);
-        }
         const alteredAt = new Date().toISOString();
         let inTransaction = false;
         try {
@@ -1098,21 +1075,6 @@ class AppDatabase {
                     'UPDATE clientes SET ordem = ?, editado_em = ? WHERE id_rota = ? AND roteiro_id = ?',
                     [ordem, alteredAt, cliente.id_rota, roteiroId]
                 );
-                // Pontos criados no app (prefixo "APP-") não existem no Access.
-                if (!/^\d+$/.test(String(cliente.id_rota))) return;
-                this.db.run(`
-                    INSERT INTO roteiro_change_outbox
-                        (change_id, id_rota, inativo, ordem, roteiro, alterado_em, origem)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                `, [
-                    this._newChangeId(),
-                    String(cliente.id_rota),
-                    cliente.ativo ? 0 : 1,
-                    ordem,
-                    roteiroNome,
-                    alteredAt,
-                    origem
-                ]);
             });
             this.db.run('COMMIT');
             inTransaction = false;
@@ -1378,9 +1340,9 @@ class AppDatabase {
         return this.getRoteiros().find(r => r.nome === limpo);
     }
 
-    // Renomeia e/ou muda o tipo de resíduo. O nome antigo vira alias para a
-    // importação do Access continuar encontrando o roteiro, e todos os pontos
-    // dele ficam protegidos contra sobrescrita.
+    // Renomeia e/ou muda o tipo de resíduo. O nome antigo vira alias para as
+    // coletas antigas e a importação manual continuarem encontrando o roteiro,
+    // e todos os pontos dele ficam protegidos contra sobrescrita.
     atualizarRoteiro(id, { nome, tipoResiduo }) {
         const atual = this.getRoteiros().find(r => r.id === Number(id));
         if (!atual) throw new Error('Roteiro não encontrado.');
@@ -1433,8 +1395,8 @@ class AppDatabase {
     }
 
     // Só exclui pontos sem histórico de coleta; os demais devem ser inativados
-    // para não quebrar relatórios. A exclusão fica registrada para a
-    // importação do Access não recriar o ponto.
+    // para não quebrar relatórios. A exclusão fica registrada para chegar aos
+    // outros aparelhos e para a importação manual não recriar o ponto.
     excluirPonto(idRota) {
         const id = String(idRota);
         if (!this.getClienteByIdRota(id)) throw new Error('Ponto não encontrado.');
@@ -1443,7 +1405,6 @@ class AppDatabase {
             throw new Error('Este ponto já tem coletas registradas. Inative-o em vez de excluir.');
         }
         this._mutate(() => {
-            this.db.run('DELETE FROM roteiro_change_outbox WHERE id_rota = ? AND sent_at IS NULL', [id]);
             this.db.run('DELETE FROM clientes WHERE id_rota = ?', [id]);
             this.db.run('INSERT OR REPLACE INTO cliente_excluido (id_rota, excluido_em) VALUES (?, ?)',
                 [id, new Date().toISOString()]);
@@ -1456,42 +1417,6 @@ class AppDatabase {
         [].concat(idRotas).forEach(id =>
             this.db.run('UPDATE clientes SET editado_em = ? WHERE id_rota = ?', [agora, String(id)]));
         this.save();
-    }
-
-    // CSV no mesmo formato do export do Access, para devolver ao legado.
-    exportRoteirosCsv() {
-        const header = ['Fonte', 'idRota', 'Inativo', 'Ordem', 'Roteiro', 'Cliente', 'logradouro',
-            'Número', 'CEP', 'Complemento', 'Telefone1', 'Telefone2', 'TipoResiduo'];
-        const res = this.db.exec(`
-            SELECT c.id_rota, c.ativo, c.ordem, r.nome, c.cliente, c.logradouro, c.numero, c.cep,
-                   c.complemento, c.telefone1, c.telefone2, COALESCE(r.tipo_residuo, '')
-            FROM clientes c JOIN roteiros r ON r.id = c.roteiro_id
-            ORDER BY r.nome COLLATE NOCASE, CAST(REPLACE(TRIM(c.ordem), ',', '.') AS REAL), c.id_rota`);
-        const campo = value => {
-            const text = String(value ?? '');
-            return /[;"\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-        };
-        const linhas = (res.length ? res[0].values : []).map(v => {
-            const [idRota, ativo, ordem, roteiro, cliente, logradouro, numero, cep, complemento, t1, t2, tipo] = v;
-            const ordemNum = this._normalizeOrdem(ordem);
-            const fonte = `${roteiro}-${ordemNum}`;
-            return [fonte, idRota, ativo ? 0 : 1, ordemNum.toFixed(2).replace('.', ','), roteiro, cliente,
-                logradouro, numero, cep, complemento, t1, t2, tipo].map(campo).join(';');
-        });
-        return [header.join(';'), ...linhas].join('\r\n');
-    }
-
-    downloadRoteirosCsv() {
-        // BOM para o Excel/Access abrirem os acentos corretamente.
-        const blob = new Blob(['\uFEFF', this.exportRoteirosCsv()], { type: 'text/csv;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `satelite_roteiros_${new Date().toISOString().slice(0, 10)}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
     }
 
     _normalizeOrdem(value) {
@@ -1533,8 +1458,8 @@ class AppDatabase {
         const comOrdemValida = rows.filter(row => {
             const ordem = this._getCsvVal(row, 'Ordem');
             if (ordem === null || ordem === undefined || ordem === '') return false;
-            // Number() nao entende decimal com virgula (formato do export do
-            // Access, ex: "0,00") e vira NaN — que passaria no !== 0 sem
+            // Number() nao entende decimal com virgula (formato do CSV
+            // legado, ex: "0,00") e vira NaN — que passaria no !== 0 sem
             // querer. _normalizeOrdem trata a virgula antes de comparar.
             return this._normalizeOrdem(ordem) !== 0;
         });
@@ -1549,7 +1474,7 @@ class AppDatabase {
                 const assinatura = value => JSON.stringify(Object.entries(value)
                     .map(([key, item]) => [key.trim().toLocaleLowerCase('pt-BR'), item])
                     .sort(([a], [b]) => a.localeCompare(b)));
-                // O export do Access as vezes traz o mesmo idRota em duas linhas
+                // O CSV legado às vezes traz o mesmo idRota em duas linhas
                 // divergindo SO no telefone (mesma ordem/roteiro/cliente/logradouro).
                 // Antes isso lancava e abortava o CSV inteiro, derrubando todos os
                 // pontos por causa de um telefone. Agora aplica last-wins (a
@@ -1589,16 +1514,7 @@ class AppDatabase {
         const excluidosRes = this.db.exec('SELECT id_rota FROM cliente_excluido');
         const excluidos = new Set(excluidosRes.length ? excluidosRes[0].values.map(v => String(v[0])) : []);
 
-        // Preserva localmente qualquer id_rota/id_cliente com alteração ainda
-        // não enviada ao Sheets (fila de push): sem isso, um import automático
-        // (que roda a cada abertura do app) reverteria silenciosamente uma
-        // reordenação de rota ou edição de cliente feita no app antes dela
-        // ser sincronizada.
-        const idRotasPendentes = this._getPendingRoteiroIdRotas();
-        const idClientesPendentes = this._getPendingClienteIds();
-
         let clientesCount = 0;
-        let pulados = 0;
         let preservados = 0;
         const idRotasInvalidos = [];
         data.forEach(row => {
@@ -1611,10 +1527,6 @@ class AppDatabase {
             const idRotaStr = idRota.toString().trim();
             if (!idRotaValido(idRotaStr)) { idRotasInvalidos.push(idRotaStr.slice(0, 40)); return; }
             if (!sobrescreverEditados && (editados.has(idRotaStr) || excluidos.has(idRotaStr))) { preservados++; return; }
-            if (idRotasPendentes.has(idRotaStr)) { pulados++; return; }
-
-            const idClienteAtual = this._getIdClienteByIdRota(idRotaStr);
-            if (idClienteAtual && idClientesPendentes.has(idClienteAtual)) { pulados++; return; }
 
             this.upsertCliente({
                 idRota: idRotaStr,
@@ -1640,26 +1552,10 @@ class AppDatabase {
         return {
             roteiros: uniqueRoteiros.length,
             clientes: clientesCount,
-            pulados,
             preservados,
             idRotasInvalidos,
             conflitosIdRota: [...idRotasConflitantes]
         };
-    }
-
-    _getPendingRoteiroIdRotas() {
-        const res = this.db.exec("SELECT DISTINCT id_rota FROM roteiro_change_outbox WHERE sent_at IS NULL");
-        return res.length ? new Set(res[0].values.map(v => String(v[0]))) : new Set();
-    }
-
-    _getPendingClienteIds() {
-        const res = this.db.exec("SELECT DISTINCT id_cliente FROM cliente_change_outbox WHERE sent_at IS NULL");
-        return res.length ? new Set(res[0].values.map(v => String(v[0]))) : new Set();
-    }
-
-    _getIdClienteByIdRota(idRota) {
-        const res = this.db.exec("SELECT id_cliente FROM clientes WHERE id_rota = ?", [idRota]);
-        return res.length && res[0].values.length ? String(res[0].values[0][0] || '') : '';
     }
 
     _getCsvVal(row, name) {
@@ -1667,7 +1563,7 @@ class AppDatabase {
         return key ? row[key] : null;
     }
 
-    // Backfill pontual do logradouro a partir do CSV legado do Access
+    // Backfill pontual do logradouro a partir de um CSV legado
     // (cstExportaCheckList.csv), casado por id_rota. Ao contrário de
     // importRoteirosRows, atualiza SOMENTE a coluna logradouro — não toca em
     // ordem/ativo/roteiro_id/complemento/telefones, que já vêm do Sheets e
@@ -1708,170 +1604,6 @@ class AppDatabase {
 
         this.save();
         return { updated, semLogradouro, semCorrespondencia, total: rows.length };
-    }
-
-    // --- Alterações de roteiros pendentes para a planilha ---
-    queueRoteiroChange(idRota) {
-        const cliente = this.getClienteByIdRota(idRota);
-        if (!cliente || !/^\d+$/.test(String(cliente.id_rota))) {
-            return { queued: false, reason: 'not-access-record' };
-        }
-
-        let origem = localStorage.getItem('app3_device_id');
-        if (!origem) {
-            origem = this._newChangeId();
-            localStorage.setItem('app3_device_id', origem);
-        }
-
-        const change = {
-            change_id: this._newChangeId(),
-            id_rota: String(cliente.id_rota),
-            inativo: cliente.ativo ? 0 : 1,
-            ordem: this._normalizeOrdem(cliente.ordem),
-            roteiro: this._roteiroChave(cliente.roteiro_id) || cliente.roteiro_nome,
-            alterado_em: new Date().toISOString(),
-            origem
-        };
-
-        this.db.run(`
-            INSERT INTO roteiro_change_outbox
-                (change_id, id_rota, inativo, ordem, roteiro, alterado_em, origem)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        `, [
-            change.change_id,
-            change.id_rota,
-            change.inativo,
-            change.ordem,
-            change.roteiro,
-            change.alterado_em,
-            change.origem
-        ]);
-        this.save();
-        return { queued: true, change };
-    }
-
-    getPendingRoteiroChanges(limit = 50) {
-        const safeLimit = Math.max(1, Math.min(Number(limit) || 50, 100));
-        const res = this.db.exec(`
-            SELECT change_id, id_rota, inativo, ordem, roteiro, alterado_em, origem
-            FROM roteiro_change_outbox
-            WHERE sent_at IS NULL
-            ORDER BY alterado_em, change_id
-            LIMIT ?
-        `, [safeLimit]);
-        if (!res.length) return [];
-        return res[0].values.map(values => {
-            const row = {};
-            res[0].columns.forEach((column, index) => {
-                row[column] = values[index];
-            });
-            return row;
-        });
-    }
-
-    markRoteiroChangesSent(changeIds) {
-        const sentAt = new Date().toISOString();
-        changeIds.forEach(changeId => {
-            this.db.run(
-                "UPDATE roteiro_change_outbox SET sent_at = ? WHERE change_id = ?",
-                [sentAt, changeId]
-            );
-        });
-        this.save();
-    }
-
-    getPendingRoteiroChangesCount() {
-        const res = this.db.exec(
-            "SELECT COUNT(*) FROM roteiro_change_outbox WHERE sent_at IS NULL"
-        );
-        return res.length ? Number(res[0].values[0][0]) : 0;
-    }
-
-    // --- Alterações de cliente pendentes para a planilha (shtClientes) ---
-    queueClienteChange(idCliente, campos) {
-        const id = String(idCliente || '').trim();
-        if (!id || !campos || !Object.keys(campos).length) {
-            return { queued: false, reason: 'no-change' };
-        }
-        let origem = localStorage.getItem('app3_device_id');
-        if (!origem) {
-            origem = this._newChangeId();
-            localStorage.setItem('app3_device_id', origem);
-        }
-        const change = {
-            change_id: this._newChangeId(),
-            id_cliente: id,
-            campos: JSON.stringify(campos),
-            alterado_em: new Date().toISOString(),
-            origem
-        };
-        this.db.run(`
-            INSERT INTO cliente_change_outbox
-                (change_id, id_cliente, campos, alterado_em, origem)
-            VALUES (?, ?, ?, ?, ?)
-        `, [change.change_id, change.id_cliente, change.campos, change.alterado_em, change.origem]);
-        this.save();
-        return { queued: true, change };
-    }
-
-    // Atualiza no cache local todas as linhas do mesmo cliente (id_cliente),
-    // para a edição refletir imediatamente em todos os roteiros dele.
-    updateClienteLocal(idCliente, campos) {
-        const colByField = {
-            Cliente: 'cliente',
-            'Número': 'numero',
-            Complemento: 'complemento',
-            CEP: 'cep',
-            Telefone1: 'telefone1',
-            Telefone2: 'telefone2'
-        };
-        const id = String(idCliente || '').trim();
-        if (!id) return;
-        Object.keys(campos).forEach(field => {
-            const col = colByField[field];
-            if (!col) return;
-            let value = campos[field];
-            if (col === 'numero') value = this._normalizeNumero(value);
-            this.db.run(`UPDATE clientes SET ${col} = ? WHERE id_cliente = ?`, [value, id]);
-        });
-        this.db.run('UPDATE clientes SET editado_em = ? WHERE id_cliente = ?', [new Date().toISOString(), id]);
-        this.save();
-    }
-
-    getPendingClienteChanges(limit = 50) {
-        const safeLimit = Math.max(1, Math.min(Number(limit) || 50, 100));
-        const res = this.db.exec(`
-            SELECT change_id, id_cliente, campos, alterado_em, origem
-            FROM cliente_change_outbox
-            WHERE sent_at IS NULL
-            ORDER BY alterado_em, change_id
-            LIMIT ?
-        `, [safeLimit]);
-        if (!res.length) return [];
-        return res[0].values.map(values => {
-            const row = {};
-            res[0].columns.forEach((column, index) => { row[column] = values[index]; });
-            try { row.campos = JSON.parse(row.campos); } catch (_) { row.campos = {}; }
-            return row;
-        });
-    }
-
-    markClienteChangesSent(changeIds) {
-        const sentAt = new Date().toISOString();
-        changeIds.forEach(changeId => {
-            this.db.run(
-                "UPDATE cliente_change_outbox SET sent_at = ? WHERE change_id = ?",
-                [sentAt, changeId]
-            );
-        });
-        this.save();
-    }
-
-    getPendingClienteChangesCount() {
-        const res = this.db.exec(
-            "SELECT COUNT(*) FROM cliente_change_outbox WHERE sent_at IS NULL"
-        );
-        return res.length ? Number(res[0].values[0][0]) : 0;
     }
 
     // --- Campanhas de WhatsApp ---
@@ -2446,7 +2178,7 @@ class AppDatabase {
     }
 }
 
-// O export do Access (cstExportaCheckList.csv) sai em UTF-16LE com BOM;
+// O CSV legado (cstExportaCheckList.csv) sai em UTF-16LE com BOM;
 // detecta pelo BOM em vez de assumir UTF-8, para não corromper acentos.
 // Usado pelo upload manual do CSV no Admin.
 export function decodeLegacyCsvBytes(buffer) {

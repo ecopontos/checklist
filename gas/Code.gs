@@ -3,16 +3,12 @@
  * Deploy as Web App (Execute as: Me, Who has access: Anyone).
  *
  * Script Properties required (Project Settings > Script Properties):
- *   SPREADSHEET_ID        - id of the Google Sheet (coletas + abas de roteiros)
- *   DRIVE_FOLDER_ID       - id of the Drive folder containing cstExportaCheckList.csv
+ *   SPREADSHEET_ID        - id of the Google Sheet (coletas e cadastro compartilhado)
  *   CHECKLISTS_FOLDER_ID   - id of the Drive folder that receives checklist PDFs
- *   ROUTE_CHANGES_TOKEN    - shared token used by apps and the Access frontend
+ *   ROUTE_CHANGES_TOKEN    - token compartilhado pelos apps para gravar no cadastro
+ *   CADASTRO_CLIENTES_FILE_ID - arquivo JSON do cadastro de clientes (PJ/PF/vínculos)
  */
 
-var TBL_ROTAS = 'tblRotas';
-var TBL_CLIENTES = 'shtClientes';
-var TBL_ROTEIROS = 'tblRoteiros';
-var CSV_FILE_NAME = 'cstExportaCheckList.csv';
 var COLETAS_SHEET_NAME = 'Coletas';
 var AGENDAMENTOS_SHEET_NAME = 'verdesagendados';
 var AGENDAMENTOS_HEADERS = [
@@ -22,24 +18,14 @@ var AGENDAMENTOS_FOTOS_SUBFOLDER = 'AgendamentosFotos';
 var AGENDAMENTO_FOTO_NOME_RE = /^foto_[123]\.(jpg|jpeg|png)$/i;
 var AGENDAMENTO_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 var AGENDAMENTO_FOTO_MAX_BYTES = 8 * 1024 * 1024;
-var ROUTE_CHANGES_SHEET_NAME = 'AlteracoesRoteiros';
-var ROUTE_CHANGES_HEADERS = [
-    'Change ID', 'ID Rota', 'Inativo', 'Ordem', 'Roteiro', 'Alterado Em',
-    'Origem', 'Status', 'Recebido Em', 'Processado Em', 'Mensagem'
-];
-var ROUTE_CHANGES_MAX_DELIVERY = 2000;
-var CLIENT_CHANGES_SHEET_NAME = 'AlteracoesClientes';
-var CLIENT_CHANGES_HEADERS = [
-    'Change ID', 'ID Cliente', 'Campos', 'Alterado Em', 'Origem',
-    'Status', 'Recebido Em', 'Processado Em', 'Mensagem'
-];
-var CLIENT_EDITABLE_FIELDS = ['Cliente', 'Número', 'Complemento', 'CEP', 'Telefone1', 'Telefone2'];
 // v13: cache.put protegido nas leituras + intercorrências atuais lidas em
 // blocos. Sem mudança de contrato (respostas idênticas); o bump serve só para
 // tornar o deploy verificável via ?action=status.
 // v14: cadastro compartilhado (action=cadastroSync) e consultas por roteiro que
 // entendem nomes antigos de roteiros renomeados no app.
-var GAS_API_VERSION = 17;
+// v18: o app é a única fonte do cadastro. Saem a leitura do CSV do Drive, as
+// abas de roteiros da planilha e as filas de alterações para o sistema antigo.
+var GAS_API_VERSION = 18;
 var INSTANCIAS_SHEET = 'Instancias';
 var INTERCORRENCIAS_RECENCIA_DIAS = [30, 60, 90];
 var INTERCORRENCIAS_RECENCIA_PADRAO = 90;
@@ -57,7 +43,6 @@ function getConfig_() {
     var props = PropertiesService.getScriptProperties();
     return {
         spreadsheetId: props.getProperty('SPREADSHEET_ID'),
-        folderId: props.getProperty('DRIVE_FOLDER_ID'),
         checklistsFolderId: props.getProperty('CHECKLISTS_FOLDER_ID'),
         routeChangesToken: props.getProperty('ROUTE_CHANGES_TOKEN')
     };
@@ -133,17 +118,15 @@ function doGet(e) {
             service: 'satelite-gas',
             apiVersion: GAS_API_VERSION,
             novidadesRoteiros: true,
+            // Nome mantido por compatibilidade: indica se o token do cadastro existe.
             routeChangesConfigured: Boolean(getConfig_().routeChangesToken),
             clientesSync: true,
             pontosVinculados: true,
             clientesConfigurado: Boolean(PropertiesService.getScriptProperties().getProperty('CADASTRO_CLIENTES_FILE_ID')),
-            cadastroMigrado: cadastroMigrado_(),
+            // Sempre true: versões antigas do app usam isto para não buscar o CSV.
+            cadastroMigrado: true,
             cadastro: true
         });
-    }
-
-    if (params.action === 'alteracoesRoteiros') {
-        return getPendingRouteChanges_(params.token || '');
     }
 
     if (params.action === 'ultimaColeta') {
@@ -174,302 +157,7 @@ function doGet(e) {
         return getHistoricoColetas_(params.mes || '');
     }
 
-    if (params.action === 'roteirosCsv') {
-        if (cadastroMigrado_()) return jsonResponse_({ok:false,cadastroMigrado:true,error:'A carga pelo CSV foi desativada neste ambiente.'});
-        return getRoteirosCsv_();
-    }
-
-    // Fonte de roteiros: snapshot normalizado (contrato roteiros/v1) montado das
-    // abas do Sheets. Vale como action=roteiros e como padrão.
-    return getRoteirosNormalizados_();
-}
-
-// O CSV do Access permanece no Drive. Devolve o texto original para que o
-// importador local use exatamente as mesmas colunas da antiga leitura da LAN.
-function getRoteirosCsv_() {
-    return jsonResponse_(readRoteirosCsv_());
-}
-
-function readRoteirosCsv_() {
-    var config = getConfig_();
-    if (!config.folderId) {
-        return { ok: false, error: 'DRIVE_FOLDER_ID não configurado' };
-    }
-
-    try {
-        var files = DriveApp.getFolderById(config.folderId).getFilesByName(CSV_FILE_NAME);
-        var latest = null;
-        var modifiedTime = null;
-        while (files.hasNext()) {
-            var candidate = files.next();
-            var candidateTime = candidate.getLastUpdated();
-            if (!latest || candidateTime.getTime() > modifiedTime.getTime()) {
-                latest = candidate;
-                modifiedTime = candidateTime;
-            }
-        }
-        if (!latest) {
-            return { ok: false, error: 'Arquivo ' + CSV_FILE_NAME + ' não encontrado na pasta do Drive' };
-        }
-
-        var decoded = decodeCsvBlob_(latest.getBlob());
-        return {
-            ok: true,
-            apiVersion: GAS_API_VERSION,
-            source: 'drive-csv',
-            content: decoded.content,
-            encoding: decoded.encoding,
-            modifiedTime: modifiedTime.toISOString()
-        };
-    } catch (err) {
-        return { ok: false, error: err.message };
-    }
-}
-
-function decodeCsvBlob_(blob) {
-    var bytes = blob.getBytes();
-    var encoding = detectCsvEncoding_(bytes);
-    return {
-        content: blob.getDataAsString(encoding).replace(/^\uFEFF/, ''),
-        encoding: encoding
-    };
-}
-
-function detectCsvEncoding_(bytes) {
-    if (bytes.length >= 2) {
-        var first = bytes[0] & 255;
-        var second = bytes[1] & 255;
-        if (first === 255 && second === 254) return 'UTF-16LE';
-        if (first === 254 && second === 255) return 'UTF-16BE';
-    }
-    var sampleSize = Math.min(bytes.length, 200);
-    var evenNulls = 0;
-    var oddNulls = 0;
-    for (var i = 0; i < sampleSize; i++) {
-        if ((bytes[i] & 255) !== 0) continue;
-        if (i % 2 === 0) evenNulls++;
-        else oddNulls++;
-    }
-    if (sampleSize >= 8 && oddNulls >= sampleSize / 4 && oddNulls > evenNulls * 2) return 'UTF-16LE';
-    if (sampleSize >= 8 && evenNulls >= sampleSize / 4 && evenNulls > oddNulls * 2) return 'UTF-16BE';
-    return 'UTF-8';
-}
-
-// L\u00EA tblRotas + shtClientes + tblRoteiros e devolve o snapshot normalizado
-// (contrato roteiros/v1) que o desktop/logistics consome. Substitui o antigo
-// formato achatado.
-function getRoteirosNormalizados_() {
-    var config = getConfig_();
-    if (!config.spreadsheetId) {
-        return jsonResponse_({ ok: false, error: 'SPREADSHEET_ID n\u00E3o configurado' });
-    }
-
-    var ss;
-    try {
-        ss = SpreadsheetApp.openById(config.spreadsheetId);
-    } catch (err) {
-        return jsonResponse_({ ok: false, error: 'N\u00E3o foi poss\u00EDvel abrir a planilha ' + config.spreadsheetId + ': ' + err.message });
-    }
-
-    var sheetRotas = ss.getSheetByName(TBL_ROTAS);
-    var sheetClientes = ss.getSheetByName(TBL_CLIENTES);
-    var sheetRoteiros = ss.getSheetByName(TBL_ROTEIROS);
-
-    var missing = [];
-    if (!sheetRotas) missing.push(TBL_ROTAS);
-    if (!sheetClientes) missing.push(TBL_CLIENTES);
-    if (!sheetRoteiros) missing.push(TBL_ROTEIROS);
-    if (missing.length) {
-        return jsonResponse_({ ok: false, error: 'Aba(s) n\u00E3o encontrada(s): ' + missing.join(', ') });
-    }
-
-    try {
-        var norm = buildRoteirosNormalizados_(
-            sheetRotas.getDataRange().getValues(),
-            sheetClientes.getDataRange().getValues(),
-            sheetRoteiros.getDataRange().getValues()
-        );
-
-        var pontos = 0;
-        for (var i = 0; i < norm.roteiros.length; i++) pontos += norm.roteiros[i].pontos.length;
-
-        // "S\u00F3 reimporta quando muda": data de modifica\u00E7\u00E3o da planilha.
-        var modifiedTime;
-        try {
-            modifiedTime = DriveApp.getFileById(config.spreadsheetId).getLastUpdated().toISOString();
-        } catch (e) {
-            modifiedTime = new Date().toISOString();
-        }
-
-        return jsonResponse_({
-            ok: true,
-            apiVersion: GAS_API_VERSION,
-            contract: 'roteiros/v1',
-            modifiedTime: modifiedTime,
-            counts: { clientes: norm.clientes.length, roteiros: norm.roteiros.length, pontos: pontos },
-            skipped: norm.skipped,
-            skippedDetalhe: norm.skippedDetalhe,
-            conflitosIdUnico: norm.conflitosIdUnico,
-            clientes: norm.clientes,
-            roteiros: norm.roteiros
-        });
-    } catch (err) {
-        return jsonResponse_({ ok: false, error: err.message });
-    }
-}
-
-// Fun\u00E7\u00E3o pura (sem chamadas ao Sheets), test\u00E1vel: recebe as matrizes de
-// getValues() das 3 abas (tblRotas, shtClientes, tblRoteiros) e devolve a
-// vis\u00E3o normalizada { clientes, roteiros, skipped, skippedDetalhe,
-// conflitosIdUnico } do contrato roteiros/v1.
-// Junta tblRotas -> cliente por idPJ e -> roteiro por idRoteiro; emite cliente
-// deduplicado por idUnico (= idUnico2). logradouro \u00E9 lido defensivamente
-// (coluna a confirmar na aba real; "" se ausente). Tipo de Res\u00EDduo N\u00C3O faz
-// parte do contrato v1.
-// Ordem vem do Sheets como n\u00FAmero (1) ou texto com v\u00EDrgula decimal do
-// export do Access ("1,00"). Number("1,00") \u00E9 NaN; troca a v\u00EDrgula antes.
-function parseOrdem_(val) {
-    if (val === '' || val === null || val === undefined) return 0;
-    var num = (typeof val === 'number') ? val : Number(String(val).trim().replace(',', '.'));
-    return isNaN(num) ? 0 : num;
-}
-
-function buildRoteirosNormalizados_(rotasValues, clientesValues, roteirosValues) {
-    if (!rotasValues || rotasValues.length < 2) {
-        return {
-            clientes: [], roteiros: [], skipped: 0,
-            skippedDetalhe: { semCliente: 0, semRoteiro: 0, idUnicoConflitante: 0 }, conflitosIdUnico: []
-        };
-    }
-
-    function headerMap_(headers) {
-        var map = {};
-        for (var i = 0; i < headers.length; i++) {
-            var col = String(headers[i]).trim();
-            if (col) map[col] = i;
-        }
-        return map;
-    }
-
-    var mapRotas = headerMap_(rotasValues[0]);
-    var mapClientes = headerMap_(clientesValues[0]);
-    var mapRoteiros = headerMap_(roteirosValues[0]);
-
-    var colLogradouro = mapClientes['logradouro'];
-    var clientesByIdPJ = {};
-    for (var c = 1; c < clientesValues.length; c++) {
-        var rowC = clientesValues[c];
-        var keyPJ = cleanIntString_(rowC[mapClientes['idPJ']]);
-        if (!keyPJ) continue;
-        clientesByIdPJ[keyPJ] = {
-            idUnico: String(rowC[mapClientes['idUnico2']] || '').trim(),
-            uuid: null,
-            cliente: String(rowC[mapClientes['Cliente']] || '').trim(),
-            logradouro: colLogradouro === undefined ? '' : String(rowC[colLogradouro] || '').trim(),
-            numero: cleanIntString_(rowC[mapClientes['N\u00FAmero']]),
-            cep: cleanIntString_(rowC[mapClientes['CEP']]),
-            complemento: String(rowC[mapClientes['Complemento']] || '').trim(),
-            telefone1: formatPhone_(rowC[mapClientes['Telefone1']]),
-            telefone2: formatPhone_(rowC[mapClientes['Telefone2']])
-        };
-    }
-
-    var roteirosById = {};
-    for (var t = 1; t < roteirosValues.length; t++) {
-        var rowT = roteirosValues[t];
-        var keyRoteiro = cleanIntString_(rowT[mapRoteiros['idRoteiro']]);
-        if (!keyRoteiro) continue;
-        roteirosById[keyRoteiro] = String(rowT[mapRoteiros['Roteiro']] || '').trim();
-    }
-
-    // idUnico2 repetido em idPJ diferentes, com dados diferentes, faria pontos
-    // de um cliente mostrarem os dados de outro (o último venceria em silêncio).
-    // Só conta idPJ realmente usados por algum ponto; cópias idênticas são o
-    // mesmo cliente e não conflitam. Pontos de um idUnico em conflito são
-    // descartados e o idUnico vai em conflitosIdUnico para correção na origem.
-    var assinaturasPorIdUnico = {};
-    for (var rr = 1; rr < rotasValues.length; rr++) {
-        var usado = clientesByIdPJ[cleanIntString_(rotasValues[rr][mapRotas['idPJ']])];
-        if (!usado || !usado.idUnico) continue;
-        var assinatura = JSON.stringify([usado.cliente, usado.logradouro, usado.numero, usado.cep,
-            usado.complemento, usado.telefone1, usado.telefone2]);
-        (assinaturasPorIdUnico[usado.idUnico] = assinaturasPorIdUnico[usado.idUnico] || {})[assinatura] = true;
-    }
-    var conflitosIdUnico = Object.keys(assinaturasPorIdUnico).filter(function (idUnico) {
-        return Object.keys(assinaturasPorIdUnico[idUnico]).length > 1;
-    });
-    var emConflito = {};
-    conflitosIdUnico.forEach(function (idUnico) { emConflito[idUnico] = true; });
-
-    var clientesByIdUnico = {};
-    var gruposByRoteiro = {};
-    var ordemGrupos = [];
-    var skipped = 0;
-    var skippedDetalhe = { semCliente: 0, semRoteiro: 0, idUnicoConflitante: 0 };
-
-    for (var r = 1; r < rotasValues.length; r++) {
-        var rowR = rotasValues[r];
-        var cliente = clientesByIdPJ[cleanIntString_(rowR[mapRotas['idPJ']])];
-
-        // Ponto sem cliente, sem nome, ou sem idUnico (a FK do contrato): descarta.
-        if (!cliente || !cliente.cliente || !cliente.idUnico) { skipped++; skippedDetalhe.semCliente++; continue; }
-        if (emConflito[cliente.idUnico]) { skipped++; skippedDetalhe.idUnicoConflitante++; continue; }
-
-        // Ponto cujo idRoteiro não existe em tblRoteiros: antes virava um grupo
-        // de nome vazio; agora é descartado e contado.
-        var nomeRoteiro = roteirosById[cleanIntString_(rowR[mapRotas['idRoteiro']])] || '';
-        if (!nomeRoteiro) { skipped++; skippedDetalhe.semRoteiro++; continue; }
-
-        if (!gruposByRoteiro[nomeRoteiro]) {
-            gruposByRoteiro[nomeRoteiro] = { roteiro: nomeRoteiro, pontos: [] };
-            ordemGrupos.push(nomeRoteiro);
-        }
-
-        var ordemVal = rowR[mapRotas['Ordem']];
-        var inativoVal = rowR[mapRotas['Inativo']];
-
-        gruposByRoteiro[nomeRoteiro].pontos.push({
-            idRota: cleanIntString_(rowR[mapRotas['idRota']]),
-            idUnico: cliente.idUnico,
-            ordem: parseOrdem_(ordemVal),
-            inativo: (inativoVal === true || String(inativoVal).trim() === '1' || String(inativoVal).toLowerCase() === 'true') ? 1 : 0
-        });
-
-        clientesByIdUnico[cliente.idUnico] = cliente;
-    }
-
-    var clientes = [];
-    for (var k in clientesByIdUnico) {
-        if (Object.prototype.hasOwnProperty.call(clientesByIdUnico, k)) {
-            clientes.push(clientesByIdUnico[k]);
-        }
-    }
-
-    var roteiros = ordemGrupos.map(function (nome) { return gruposByRoteiro[nome]; });
-
-    return {
-        clientes: clientes,
-        roteiros: roteiros,
-        skipped: skipped,
-        skippedDetalhe: skippedDetalhe,
-        conflitosIdUnico: conflitosIdUnico
-    };
-}
-
-// Remove o ".0" artificial que o Sheets pode anexar a inteiros (o app trata
-// N\u00FAmero/CEP/idRota como texto). No Apps Script os n\u00FAmeros normalmente j\u00E1
-// chegam sem o ".0"; o regex cobre o caso de c\u00E9lula textual.
-function cleanIntString_(val) {
-    if (val === undefined || val === null || val === '') return '';
-    // Remove o sufixo ".0"/",00" que o Sheets/export do Access pode anexar a
-    // inteiros. Só casa quando TUDO após o separador é zero — "1,50" fica intacto.
-    return String(val).trim().replace(/[.,]0+$/, '');
-}
-
-function formatPhone_(val) {
-    if (val === undefined || val === null || val === '') return '';
-    if (typeof val === 'number') return val.toFixed(0);
-    return String(val).trim().replace(/[.,]0+$/, '');
+    return jsonResponse_({ ok: false, error: 'Ação desconhecida: ' + String(params.action || '') });
 }
 
 function getUltimaColeta_(roteiroNome) {
@@ -977,31 +665,11 @@ function doPost(e) {
 
         recordHeartbeat_(body.action || 'post', body.inst || {});
 
-        if (body.action === 'routeChanges') {
-            return saveRouteChanges_(body.changes || [], body.token || '');
-        }
-
-        if (body.action === 'clientChanges') {
-            return saveClientChanges_(body.changes || [], body.token || '');
-        }
-
         if (body.action === 'clientesSync') return clientesSync_(body);
         if (body.action === 'cadastroSync') {
             return cadastroSync_(body);
         }
         if (body.action === 'novidadesRoteiro') return novidadesRoteiro_(body);
-
-        if (body.action === 'getRouteChanges') {
-            return getPendingRouteChanges_(body.token || '');
-        }
-
-        if (body.action === 'confirmRouteChanges') {
-            return confirmRouteChanges_(
-                body.changeIds || [],
-                body.token || '',
-                body.message || ''
-            );
-        }
 
         if (body.action === 'syncAgendamentos') {
             return syncAgendamentos_(body.ops || []);
@@ -1030,7 +698,7 @@ function routeChangesAuthError_(providedToken) {
     var expectedToken = getConfig_().routeChangesToken;
     if (!expectedToken) return 'ROUTE_CHANGES_TOKEN não configurado no GAS';
     if (!safeEqual_(String(providedToken || ''), String(expectedToken))) {
-        return 'Token de alterações de roteiros inválido';
+        return 'Token do cadastro inválido';
     }
     return '';
 }
@@ -1042,394 +710,6 @@ function safeEqual_(left, right) {
         difference |= left.charCodeAt(i) ^ right.charCodeAt(i);
     }
     return difference === 0;
-}
-
-function getRouteChangesSheet_() {
-    var config = getConfig_();
-    if (!config.spreadsheetId) {
-        throw new Error('SPREADSHEET_ID não configurado');
-    }
-
-    var spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
-    var sheet = spreadsheet.getSheetByName(ROUTE_CHANGES_SHEET_NAME);
-    if (!sheet) {
-        sheet = spreadsheet.insertSheet(ROUTE_CHANGES_SHEET_NAME);
-        sheet.getRange(1, 1, 1, ROUTE_CHANGES_HEADERS.length)
-            .setValues([ROUTE_CHANGES_HEADERS]);
-        sheet.setFrozenRows(1);
-        return sheet;
-    }
-
-    if (sheet.getLastRow() === 0) {
-        sheet.getRange(1, 1, 1, ROUTE_CHANGES_HEADERS.length)
-            .setValues([ROUTE_CHANGES_HEADERS]);
-        sheet.setFrozenRows(1);
-        return sheet;
-    }
-
-    var header = sheet.getRange(1, 1, 1, ROUTE_CHANGES_HEADERS.length)
-        .getValues()[0];
-    for (var i = 0; i < ROUTE_CHANGES_HEADERS.length; i++) {
-        if (String(header[i]) !== ROUTE_CHANGES_HEADERS[i]) {
-            throw new Error('Cabeçalho inválido na aba ' + ROUTE_CHANGES_SHEET_NAME);
-        }
-    }
-    return sheet;
-}
-
-function normalizeRouteChange_(change) {
-    var changeId = String(change.change_id || change.changeId || '').trim();
-    if (!/^[A-Za-z0-9_-]{8,100}$/.test(changeId)) {
-        throw new Error('Change ID inválido');
-    }
-
-    var idRota = String(change.id_rota || change.idRota || '').trim();
-    if (!/^\d+$/.test(idRota) || Number(idRota) <= 0) {
-        throw new Error('ID Rota inválido para ' + changeId);
-    }
-
-    var rawInativo = change.inativo;
-    if (![true, false, 0, 1, '0', '1'].some(function (value) {
-        return value === rawInativo;
-    })) {
-        throw new Error('Inativo inválido para ' + changeId);
-    }
-    var inativo = rawInativo === true || rawInativo === 1 || rawInativo === '1';
-
-    var ordem = Number(change.ordem);
-    if (!Number.isFinite(ordem) || ordem < 0) {
-        throw new Error('Ordem inválida para ' + changeId);
-    }
-
-    var roteiro = String(change.roteiro || '').trim();
-    if (!roteiro || roteiro.length > 255 || /[\t\r\n]/.test(roteiro)) {
-        throw new Error('Roteiro inválido para ' + changeId);
-    }
-
-    var alteredAt = new Date(change.alterado_em || change.alteradoEm || '');
-    if (isNaN(alteredAt.getTime())) {
-        throw new Error('Data da alteração inválida para ' + changeId);
-    }
-
-    var origem = String(change.origem || '').trim();
-    if (!origem || origem.length > 100 || /[\t\r\n]/.test(origem)) {
-        throw new Error('Origem inválida para ' + changeId);
-    }
-
-    return {
-        changeId: changeId,
-        idRota: Number(idRota),
-        inativo: inativo ? 1 : 0,
-        ordem: ordem,
-        roteiro: roteiro,
-        alteredAt: alteredAt.toISOString(),
-        origem: origem
-    };
-}
-
-function saveRouteChanges_(changes, token) {
-    var authError = routeChangesAuthError_(token);
-    if (authError) return jsonResponse_({ ok: false, error: authError });
-    if (!Array.isArray(changes) || changes.length > 100) {
-        return jsonResponse_({ ok: false, error: 'O lote deve conter no máximo 100 alterações' });
-    }
-
-    try {
-        var normalized = changes.map(normalizeRouteChange_);
-        var lock = LockService.getScriptLock();
-        lock.waitLock(30000);
-        try {
-            var sheet = getRouteChangesSheet_();
-            var lastRow = sheet.getLastRow();
-            var existingValues = lastRow > 1
-                ? sheet.getRange(2, 1, lastRow - 1, 1).getValues()
-                : [];
-            var existingIds = {};
-            existingValues.forEach(function (row) {
-                existingIds[String(row[0])] = true;
-            });
-
-            var now = new Date().toISOString();
-            var rows = [];
-            var acceptedIds = [];
-            var duplicateIds = [];
-            var accepted = [];
-            normalized.forEach(function (change) {
-                if (existingIds[change.changeId]) {
-                    duplicateIds.push(change.changeId);
-                    return;
-                }
-                existingIds[change.changeId] = true;
-                acceptedIds.push(change.changeId);
-                accepted.push(change);
-                rows.push([
-                    change.changeId,
-                    change.idRota,
-                    change.inativo,
-                    change.ordem,
-                    change.roteiro,
-                    change.alteredAt,
-                    change.origem,
-                    'PENDENTE',
-                    now,
-                    '',
-                    ''
-                ]);
-            });
-
-            // Aplica em tblRotas ANTES de gravar o log de auditoria: se a
-            // aplicacao falhar, o log nao e escrito e o reenvio reprocessa como
-            // aceito (aplicar Ordem/Inativo e idempotente, repetir e seguro).
-            var applyResult = applyRouteChangesToRotas_(accepted);
-
-            if (rows.length) {
-                sheet.getRange(
-                    sheet.getLastRow() + 1,
-                    1,
-                    rows.length,
-                    ROUTE_CHANGES_HEADERS.length
-                ).setValues(rows);
-            }
-
-            return jsonResponse_({
-                ok: true,
-                count: acceptedIds.length,
-                acceptedIds: acceptedIds,
-                duplicateIds: duplicateIds,
-                skippedApply: applyResult.skipped.length
-            });
-        } finally {
-            lock.releaseLock();
-        }
-    } catch (err) {
-        return jsonResponse_({ ok: false, error: err.message });
-    }
-}
-
-// Aplica as alteracoes aceitas na aba tblRotas (Ordem/Inativo), por idRota.
-// Escrita direcionada apenas nas celulas alteradas, para nao sobrescrever
-// edicoes manuais concorrentes. Lanca em erro de configuracao/coluna ausente.
-function applyRouteChangesToRotas_(changes) {
-    if (!changes || !changes.length) return { applied: 0, skipped: [] };
-
-    var config = getConfig_();
-    if (!config.spreadsheetId) throw new Error('SPREADSHEET_ID nao configurado');
-    var sheet = SpreadsheetApp.openById(config.spreadsheetId).getSheetByName(TBL_ROTAS);
-    if (!sheet) throw new Error('Aba nao encontrada: ' + TBL_ROTAS);
-
-    var header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-    var colIdRota = header.indexOf('idRota');
-    var colInativo = header.indexOf('Inativo');
-    var colOrdem = header.indexOf('Ordem');
-    if (colIdRota === -1) throw new Error('Coluna idRota nao encontrada em ' + TBL_ROTAS);
-    if (colInativo === -1) throw new Error('Coluna Inativo nao encontrada em ' + TBL_ROTAS);
-    if (colOrdem === -1) throw new Error('Coluna Ordem nao encontrada em ' + TBL_ROTAS);
-
-    var lastRow = sheet.getLastRow();
-    var idRowMap = {};
-    if (lastRow > 1) {
-        var idValues = sheet.getRange(2, colIdRota + 1, lastRow - 1, 1).getValues();
-        for (var i = 0; i < idValues.length; i++) {
-            var key = cleanIntString_(idValues[i][0]);
-            if (key) idRowMap[key] = i + 2; // numero real da linha na planilha
-        }
-    }
-
-    var plan = planRotaWrites_(idRowMap, changes);
-
-    // Inativo e Ordem sao colunas adjacentes em tblRotas: grava as duas de uma
-    // vez quando possivel. Inativo como booleano (respeita o checkbox).
-    var adjacent = (colOrdem === colInativo + 1);
-    plan.writes.forEach(function (w) {
-        if (adjacent) {
-            sheet.getRange(w.row, colInativo + 1, 1, 2).setValues([[w.inativo, w.ordem]]);
-        } else {
-            sheet.getRange(w.row, colInativo + 1).setValue(w.inativo);
-            sheet.getRange(w.row, colOrdem + 1).setValue(w.ordem);
-        }
-    });
-
-    return { applied: plan.writes.length, skipped: plan.skipped };
-}
-
-// Funcao pura (sem chamadas ao Sheets), testavel: dado idRota->linha e as
-// alteracoes aceitas, devolve as escritas {row, ordem, inativo} e os idRota sem
-// linha correspondente (skipped).
-function planRotaWrites_(idRowMap, changes) {
-    var writes = [];
-    var skipped = [];
-    for (var i = 0; i < changes.length; i++) {
-        var ch = changes[i];
-        var key = cleanIntString_(ch.idRota);
-        var row = idRowMap[key];
-        if (!row) { skipped.push(key); continue; }
-        writes.push({ row: row, ordem: Number(ch.ordem), inativo: ch.inativo === 1 });
-    }
-    return { writes: writes, skipped: skipped };
-}
-
-// ===== Alteracoes de cliente (subprojeto B): grava campos em shtClientes =====
-
-function saveClientChanges_(changes, token) {
-    var authError = routeChangesAuthError_(token);
-    if (authError) return jsonResponse_({ ok: false, error: authError });
-    if (!Array.isArray(changes) || changes.length > 100) {
-        return jsonResponse_({ ok: false, error: 'O lote deve conter no maximo 100 alteracoes' });
-    }
-
-    try {
-        // Cada alteracao e validada individualmente: uma alteracao invalida
-        // (ex: texto longo demais, com quebra de linha) e descartada sozinha
-        // em vez de travar o lote inteiro - antes, um unico item invalido
-        // fazia o .map() lancar e nenhuma alteracao do lote era aplicada,
-        // inclusive as validas, travando a fila do cliente para sempre.
-        var normalized = [];
-        var invalidIds = [];
-        changes.forEach(function (change) {
-            try {
-                normalized.push(normalizeClientChange_(change));
-            } catch (err) {
-                var fallbackId = String((change && (change.change_id || change.changeId)) || '').trim();
-                if (fallbackId) invalidIds.push(fallbackId);
-            }
-        });
-        var lock = LockService.getScriptLock();
-        lock.waitLock(30000);
-        try {
-            var sheet = getClientChangesSheet_();
-            var lastRow = sheet.getLastRow();
-            var existingValues = lastRow > 1
-                ? sheet.getRange(2, 1, lastRow - 1, 1).getValues()
-                : [];
-            var existingIds = {};
-            existingValues.forEach(function (row) { existingIds[String(row[0])] = true; });
-
-            var now = new Date().toISOString();
-            var rows = [];
-            var acceptedIds = [];
-            var duplicateIds = [];
-            var accepted = [];
-            normalized.forEach(function (change) {
-                if (existingIds[change.changeId]) {
-                    duplicateIds.push(change.changeId);
-                    return;
-                }
-                existingIds[change.changeId] = true;
-                acceptedIds.push(change.changeId);
-                accepted.push(change);
-                rows.push([
-                    change.changeId,
-                    change.idCliente,
-                    JSON.stringify(change.campos),
-                    change.alteredAt,
-                    change.origem,
-                    'PENDENTE',
-                    now,
-                    '',
-                    ''
-                ]);
-            });
-
-            // Aplica em shtClientes ANTES de gravar o log (mesma logica do A):
-            // se a aplicacao falhar, o log nao e escrito e o reenvio reprocessa
-            // (gravar os mesmos campos e idempotente).
-            var applyResult = applyClientChangesToClientes_(accepted);
-
-            if (rows.length) {
-                sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, CLIENT_CHANGES_HEADERS.length)
-                    .setValues(rows);
-            }
-
-            return jsonResponse_({
-                ok: true,
-                count: acceptedIds.length,
-                acceptedIds: acceptedIds,
-                duplicateIds: duplicateIds,
-                invalidIds: invalidIds,
-                skippedApply: applyResult.skipped.length
-            });
-        } finally {
-            lock.releaseLock();
-        }
-    } catch (err) {
-        return jsonResponse_({ ok: false, error: err.message });
-    }
-}
-
-function normalizeClientChange_(change) {
-    var changeId = String(change.change_id || change.changeId || '').trim();
-    if (!/^[A-Za-z0-9_-]{8,100}$/.test(changeId)) {
-        throw new Error('Change ID invalido');
-    }
-
-    var idCliente = String(change.id_cliente || change.idCliente || '').trim();
-    if (!idCliente || idCliente.length > 100 || /[\t\r\n]/.test(idCliente)) {
-        throw new Error('ID Cliente invalido para ' + changeId);
-    }
-
-    var rawCampos = change.campos;
-    if (!rawCampos || typeof rawCampos !== 'object') {
-        throw new Error('Campos invalidos para ' + changeId);
-    }
-    var campos = {};
-    var count = 0;
-    for (var i = 0; i < CLIENT_EDITABLE_FIELDS.length; i++) {
-        var field = CLIENT_EDITABLE_FIELDS[i];
-        if (Object.prototype.hasOwnProperty.call(rawCampos, field)) {
-            var value = rawCampos[field];
-            if (value === null || value === undefined) value = '';
-            value = String(value);
-            if (value.length > 255 || /[\t\r\n]/.test(value)) {
-                throw new Error('Valor invalido no campo ' + field + ' para ' + changeId);
-            }
-            campos[field] = value;
-            count++;
-        }
-    }
-    if (!count) throw new Error('Nenhum campo editavel para ' + changeId);
-
-    var alteredAt = new Date(change.alterado_em || change.alteradoEm || '');
-    if (isNaN(alteredAt.getTime())) {
-        throw new Error('Data da alteracao invalida para ' + changeId);
-    }
-
-    var origem = String(change.origem || '').trim();
-    if (!origem || origem.length > 100 || /[\t\r\n]/.test(origem)) {
-        throw new Error('Origem invalida para ' + changeId);
-    }
-
-    return {
-        changeId: changeId,
-        idCliente: idCliente,
-        campos: campos,
-        alteredAt: alteredAt.toISOString(),
-        origem: origem
-    };
-}
-
-function getClientChangesSheet_() {
-    var config = getConfig_();
-    if (!config.spreadsheetId) throw new Error('SPREADSHEET_ID nao configurado');
-    var spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
-    var sheet = spreadsheet.getSheetByName(CLIENT_CHANGES_SHEET_NAME);
-    if (!sheet) {
-        sheet = spreadsheet.insertSheet(CLIENT_CHANGES_SHEET_NAME);
-        sheet.getRange(1, 1, 1, CLIENT_CHANGES_HEADERS.length).setValues([CLIENT_CHANGES_HEADERS]);
-        sheet.setFrozenRows(1);
-        return sheet;
-    }
-    if (sheet.getLastRow() === 0) {
-        sheet.getRange(1, 1, 1, CLIENT_CHANGES_HEADERS.length).setValues([CLIENT_CHANGES_HEADERS]);
-        sheet.setFrozenRows(1);
-        return sheet;
-    }
-    var header = sheet.getRange(1, 1, 1, CLIENT_CHANGES_HEADERS.length).getValues()[0];
-    for (var i = 0; i < CLIENT_CHANGES_HEADERS.length; i++) {
-        if (String(header[i]) !== CLIENT_CHANGES_HEADERS[i]) {
-            throw new Error('Cabecalho invalido na aba ' + CLIENT_CHANGES_SHEET_NAME);
-        }
-    }
-    return sheet;
 }
 
 var FORMULA_TRIGGER_CHARS_ = ['=', '+', '-', '@'];
@@ -1444,157 +724,6 @@ function escapeSheetTextValue_(value) {
         return "'" + str;
     }
     return str;
-}
-
-// Aplica as alteracoes aceitas em shtClientes, por idUnico2 (UUID). Escrita
-// direcionada apenas nas celulas dos campos enviados. Lanca em coluna ausente.
-function applyClientChangesToClientes_(changes) {
-    if (!changes || !changes.length) return { applied: 0, skipped: [] };
-
-    var config = getConfig_();
-    if (!config.spreadsheetId) throw new Error('SPREADSHEET_ID nao configurado');
-    var sheet = SpreadsheetApp.openById(config.spreadsheetId).getSheetByName(TBL_CLIENTES);
-    if (!sheet) throw new Error('Aba nao encontrada: ' + TBL_CLIENTES);
-
-    var header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-    var colUuid = header.indexOf('idUnico2');
-    if (colUuid === -1) throw new Error('Coluna idUnico2 nao encontrada em ' + TBL_CLIENTES);
-    var colByField = {};
-    for (var f = 0; f < CLIENT_EDITABLE_FIELDS.length; f++) {
-        var field = CLIENT_EDITABLE_FIELDS[f];
-        var idx = header.indexOf(field);
-        if (idx === -1) throw new Error('Coluna ' + field + ' nao encontrada em ' + TBL_CLIENTES);
-        colByField[field] = idx;
-    }
-
-    var lastRow = sheet.getLastRow();
-    var uuidRowMap = {};
-    if (lastRow > 1) {
-        var uuidValues = sheet.getRange(2, colUuid + 1, lastRow - 1, 1).getValues();
-        for (var i = 0; i < uuidValues.length; i++) {
-            var key = String(uuidValues[i][0] || '').trim();
-            if (key) uuidRowMap[key] = i + 2;
-        }
-    }
-
-    var plan = planClienteWrites_(uuidRowMap, changes);
-
-    // Grava so as celulas dos campos enviados (uma por campo alterado).
-    // Formato de texto ('@') evita que CEP/telefone percam zero a esquerda
-    // virando numero; escapeSheetTextValue_ evita injecao de formula.
-    plan.writes.forEach(function (w) {
-        for (var field in w.campos) {
-            if (!Object.prototype.hasOwnProperty.call(w.campos, field)) continue;
-            var range = sheet.getRange(w.row, colByField[field] + 1);
-            range.setNumberFormat('@');
-            range.setValue(escapeSheetTextValue_(w.campos[field]));
-        }
-    });
-
-    return { applied: plan.writes.length, skipped: plan.skipped };
-}
-
-// Funcao pura (sem chamadas ao Sheets), testavel: dado uuid->linha e as
-// alteracoes aceitas, devolve as escritas {row, campos} e os UUID sem linha.
-function planClienteWrites_(uuidRowMap, changes) {
-    var writes = [];
-    var skipped = [];
-    for (var i = 0; i < changes.length; i++) {
-        var ch = changes[i];
-        var key = String(ch.idCliente || '').trim();
-        var row = uuidRowMap[key];
-        if (!row) { skipped.push(key); continue; }
-        writes.push({ row: row, campos: ch.campos });
-    }
-    return { writes: writes, skipped: skipped };
-}
-
-function getPendingRouteChanges_(token) {
-    var authError = routeChangesAuthError_(token);
-    if (authError) return jsonResponse_({ ok: false, error: authError });
-
-    try {
-        var sheet = getRouteChangesSheet_();
-        var lastRow = sheet.getLastRow();
-        var lines = [
-            'changeId\tidRota\tInativo\tOrdem\tRoteiro\tAlteradoEm\tOrigem'
-        ];
-        if (lastRow > 1) {
-            var values = sheet.getRange(
-                2,
-                1,
-                lastRow - 1,
-                ROUTE_CHANGES_HEADERS.length
-            ).getValues();
-            var pendingCount = 0;
-            for (var i = 0; i < values.length && pendingCount < ROUTE_CHANGES_MAX_DELIVERY; i++) {
-                var row = values[i];
-                if (String(row[7]) !== 'PENDENTE') continue;
-                lines.push([
-                    row[0], row[1], row[2] ? 1 : 0, row[3],
-                    row[4], row[5], row[6]
-                ].join('\t'));
-                pendingCount++;
-            }
-        }
-        return textResponse_(lines.join('\r\n'));
-    } catch (err) {
-        return jsonResponse_({ ok: false, error: err.message });
-    }
-}
-
-function confirmRouteChanges_(changeIds, token, message) {
-    var authError = routeChangesAuthError_(token);
-    if (authError) return jsonResponse_({ ok: false, error: authError });
-    if (!Array.isArray(changeIds) || changeIds.length > ROUTE_CHANGES_MAX_DELIVERY) {
-        return jsonResponse_({ ok: false, error: 'Confirmação inválida' });
-    }
-
-    try {
-        var wanted = {};
-        changeIds.forEach(function (changeId) {
-            wanted[String(changeId)] = true;
-        });
-
-        var lock = LockService.getScriptLock();
-        lock.waitLock(30000);
-        try {
-            var sheet = getRouteChangesSheet_();
-            var lastRow = sheet.getLastRow();
-            if (lastRow <= 1) {
-                return jsonResponse_({ ok: true, count: 0 });
-            }
-
-            var values = sheet.getRange(
-                2,
-                1,
-                lastRow - 1,
-                ROUTE_CHANGES_HEADERS.length
-            ).getValues();
-            var now = new Date().toISOString();
-            var count = 0;
-            values.forEach(function (row) {
-                if (!wanted[String(row[0])]) return;
-                row[7] = 'PROCESSADO';
-                row[9] = now;
-                row[10] = String(message || '').slice(0, 500);
-                count++;
-            });
-            if (count) {
-                sheet.getRange(
-                    2,
-                    1,
-                    values.length,
-                    ROUTE_CHANGES_HEADERS.length
-                ).setValues(values);
-            }
-            return jsonResponse_({ ok: true, count: count });
-        } finally {
-            lock.releaseLock();
-        }
-    } catch (err) {
-        return jsonResponse_({ ok: false, error: err.message });
-    }
 }
 
 function getAgendamentosSheet_() {
@@ -2201,10 +1330,9 @@ function saveChecklist_(checklist) {
 //
 // O app é o dono dos pontos e roteiros editados nele. Cada dispositivo envia
 // os registros que alterou e recebe os alterados pelos outros, usando duas abas
-// que só o GAS escreve (as tabelas do Access - tblRotas/shtClientes/tblRoteiros -
-// não são tocadas):
+// que só o GAS escreve:
 //
-//   CadastroPontos   - uma linha por ponto (chave: ID Rota; "APP-n" ou o idRota do Access)
+//   CadastroPontos   - uma linha por ponto (chave: ID Rota; "APP-n" ou um ID numérico antigo)
 //   CadastroRoteiros - uma linha por roteiro (chave imutável = nome original)
 //
 // Conflitos: vence a edição mais recente (Editado Em); em empate exato vence a
@@ -2241,31 +1369,19 @@ function novidadesWrite_(ss, items) {
 }
 
 function novidadesSnapshot_(ss) {
-    var migrado=cadastroMigrado_();
-    var csv=migrado ? {ok:true,modifiedTime:new Date().toISOString()} : readRoteirosCsv_();
-    if (!csv.ok) throw Error(csv.error);
-    if (!isFinite(Date.parse(csv.modifiedTime))) throw Error('Data do CSV inválida');
-    var rows=migrado ? [['idRota','Roteiro']] : Utilities.parseCsv(csv.content,';'), headers=rows.shift() || [];
-    function idx(n) {return headers.indexOf(n);}
-    if (idx('idRota')<0 || idx('Roteiro')<0) throw Error('CSV sem identidade de ponto/roteiro');
+    var agora=new Date().toISOString();
     var aliases=Object.create(null), rs=ss.getSheetByName(CADASTRO_ROTEIROS_SHEET_NAME);
     if(rs) readCadastroRows_(rs,8).map(cadastroRowToRoteiro_).forEach(function(r){
         [r.chave,r.nome].concat(r.apelidos).forEach(function(n){aliases[n]=r.chave;});
     });
     var map=Object.create(null);
-    rows.forEach(function(r){
-        var id=String(r[idx('idRota')] || '').trim(), roteiro=String(r[idx('Roteiro')] || '').trim();
-        if (!id && !roteiro) return;
-        if (!/^[A-Za-z0-9._-]{1,64}$/.test(id) || !roteiro) throw Error('CSV contém vínculo inválido');
-        map[id]={id_rota:id,roteiro_chave:aliases[roteiro] || roteiro,incluido_em:csv.modifiedTime};
-    });
     var ps=ss.getSheetByName(CADASTRO_PONTOS_SHEET_NAME);
     if(ps) readCadastroRows_(ps,CADASTRO_PONTOS_HEADERS.length).map(cadastroRowToPonto_).forEach(function(p){
-        if(p.excluido) {delete map[p.idRota];return;}
+        if(p.excluido) return;
         map[p.idRota]={id_rota:p.idRota,roteiro_chave:aliases[p.roteiro] || p.roteiro,
             incluido_em:p.editadoEm,inclusao:p.inclusao};
     });
-    return {pontos:Object.keys(map).map(function(k){return map[k];}),version:csv.modifiedTime};
+    return {pontos:Object.keys(map).map(function(k){return map[k];}),version:agora};
 }
 
 function reconcileNovidades_(ss,snapshot,nowIso) {
@@ -2663,7 +1779,7 @@ function cadastroSync_(body) {
             orderP.forEach(function (key) { maxRev = Math.max(maxRev, existingP[key].rev); });
             orderR.forEach(function (key) { maxRev = Math.max(maxRev, existingR[key].rev); });
 
-            var migrado = cadastroMigrado_(), pjs;
+            var pjs;
             pontos = pontos.filter(function(p) {
                 var old = existingP[p.idRota];
                 if (p.pj_id === undefined) p.pj_id = old ? old.pj_id : '';
@@ -2674,7 +1790,7 @@ function cadastroSync_(body) {
                     }
                 }
                 if (p.excluido) return true;
-                if (migrado && !p.pj_id && (!old || old.excluido || old.pj_id || (p.ativo && !old.ativo))) {
+                if (!p.pj_id && (!old || old.excluido || old.pj_id || (p.ativo && !old.ativo))) {
                     pontoInvalido(p.idRota, 'Selecione uma PJ válida para a parada.');
                     return false;
                 }
@@ -2729,7 +1845,7 @@ function cadastroSync_(body) {
             } catch(e) { novidadesWarning=e.message; }
             // Tudo que mudou depois de `since`, menos o que este próprio envio acabou de gravar.
             function pullRegistro(r) {
-                return (r.rev > since || (migrado && since === 0 && body.incluirRevZero === true)) && !(wrote && r.rev === rev);
+                return (r.rev > since || (since === 0 && body.incluirRevZero === true)) && !(wrote && r.rev === rev);
             }
             var pullP = orderP.map(function (key) { return mergedP.current[key]; }).filter(pullRegistro);
             var pullR = orderR.map(function (key) { return mergedR.current[key]; })
@@ -2739,7 +1855,7 @@ function cadastroSync_(body) {
             return jsonResponse_({
                 ok: true,
                 apiVersion: GAS_API_VERSION,
-                cadastroMigrado: migrado,
+                cadastroMigrado: true,
                 rev: rev,
                 novidadesWarning: novidadesWarning,
                 canonicos: mergedP.accepted.concat(mergedP.unchanged).map(function(key) { return cadastroPontoToJson_(mergedP.current[key]); }),
@@ -2808,10 +1924,6 @@ function nameSetCacheSuffix_(set) {
 
 
 var clientesGrupos_ = { pj: 'pjs', pf: 'pfs', vinculo: 'vinculos' };
-
-function cadastroMigrado_() {
-    return PropertiesService.getScriptProperties().getProperty('CADASTRO_CLIENTES_MIGRADO') === 'true';
-}
 
 function lerArquivoClientes_() {
     var id = PropertiesService.getScriptProperties().getProperty('CADASTRO_CLIENTES_FILE_ID');

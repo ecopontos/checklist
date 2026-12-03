@@ -45,7 +45,7 @@ test('controlador gera NOVO em reimpressoes ate retorno persistido',async()=>{
   const modules=new Map();
   async function synthetic(name,values){const m=new vm.SyntheticModule(Object.keys(values),function(){for(const [k,v]of Object.entries(values))this.setExport(k,v);},{context});await m.link(()=>{});await m.evaluate();modules.set(name,m);return m;}
   await synthetic('./database.js',{default:db,newUuid:()=> 'test'});
-  await synthetic('./google-sync.js',{sendChecklistToDrive:()=>{},getUltimaColeta:()=>{},getUltimasQuantidades:()=>{},getLastRoteirosDriveSyncLabel:()=>'',syncNovidadesRoteiro:async()=>({ok:true})});
+  await synthetic('./google-sync.js',{sendChecklistToDrive:()=>{},getUltimaColeta:()=>{},getUltimasQuantidades:()=>{},getLastCadastroSyncLabel:()=>'',syncNovidadesRoteiro:async()=>({ok:true})});
   await synthetic('./dashboard-metrics.js',{operationalToday:()=>'',validCivilDate:()=>true});
   await synthetic('./coleta-sync.js',{startColetaSync:()=>{}});
   const nov=new vm.SourceTextModule(fs.readFileSync('roteiro-novidades.js','utf8'),{context});await nov.link(()=>{});await nov.evaluate();modules.set('./roteiro-novidades.js',nov);

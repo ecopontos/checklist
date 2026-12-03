@@ -315,7 +315,7 @@
 
     <script type="module">
         import db from './database.js';
-        import { getLastRoteirosDriveSyncLabel, syncCadastro } from './google-sync.js';
+        import { getLastCadastroSyncLabel, syncCadastro } from './google-sync.js';
         import { startColetaSync } from './coleta-sync.js';
 
         function refreshStats() {
@@ -337,15 +337,14 @@
                 await db.init();
                 refreshStats();
                 document.getElementById('btnBackup').onclick = () => db.downloadDatabase();
-                document.getElementById('syncFreshness').textContent = getLastRoteirosDriveSyncLabel();
+                document.getElementById('syncFreshness').textContent = getLastCadastroSyncLabel();
                 startColetaSync(db, { onResult: refreshStats });
 
-                syncCadastro(db, { importarCsv: true }).then(result => {
+                syncCadastro(db).then(result => {
                     refreshStats();
-                    document.getElementById('syncFreshness').textContent = result.migrado
-                        ? (result.ok ? 'Cadastro compartilhado atualizado' : `Cadastro compartilhado: ${result.error}`)
-                        : getLastRoteirosDriveSyncLabel();
-                    if (result.csv?.error) console.warn('Atualização pelo CSV:', result.csv.error);
+                    document.getElementById('syncFreshness').textContent = result.ok || result.skipped
+                        ? getLastCadastroSyncLabel()
+                        : `Cadastro compartilhado: ${result.error}`;
                     if (!result.ok && !result.skipped) console.warn('Sincronização do cadastro:', result.error);
                 }).catch(e => console.error("Cadastro sync failed", e));
             } catch (e) {

@@ -1,13 +1,14 @@
 /**
- * Client for the Google Apps Script (GAS) Web App bridge to
- * Google Sheets (push coletas) and Google Drive (pull rotas/pontos CSV via GAS).
+ * Cliente do Web App do Google Apps Script (GAS): envia coletas e checklists
+ * e sincroniza o cadastro compartilhado (paradas, roteiros, PJs e PFs), que é
+ * mantido apenas pelo próprio app.
  */
 import { appendInstanceParams, withInstanceMeta } from './instance-identity.js';
 
 const GAS_URL_KEY = 'app3_gas_url';
-const LAST_CSV_DRIVE_SYNC_KEY = 'app3_last_roteiros_csv_drive_sync';
+const LAST_CADASTRO_SYNC_KEY = 'app3_last_cadastro_sync';
 const GAS_ROUTE_TOKEN_KEY = 'app3_gas_route_token';
-export const REQUIRED_GAS_API_VERSION = 12;
+export const REQUIRED_GAS_API_VERSION = 18;
 
 function getAppConfig_() {
     return (typeof window !== 'undefined' && window.APP_CONFIG) || {};
@@ -122,97 +123,13 @@ async function runPendingColetas_(db) {
     return { ok: true, count, pending: db.getUnsyncedColetas().length };
 }
 
-export async function checkAndImportRoteiros(db) {
-    const url = getGasUrl();
-    if (!url) return { checked: false, reason: 'no-url' };
-
-    // A resposta pode passar por um redirecionamento transitório do Google.
-    // A ação específica impede confundir a resposta de roteiros do Sheets com
-    // o CSV do Drive, que contém o logradouro necessário nos formulários.
-    const maxAttempts = 3;
-    let res = null;
-    let data = null;
-    let lastError = '';
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 45000);
-        try {
-            res = await fetch(appendInstanceParams(`${url}?action=roteirosCsv`, url), {
-                method: 'GET',
-                signal: controller.signal
-            });
-            if (res.ok) {
-                data = await res.json();
-                break;
-            }
-            const failedGoogleRedirect = res.redirected &&
-                /^https:\/\/script\.googleusercontent\.com(?:\/|$)/i.test(res.url || '');
-            lastError = failedGoogleRedirect
-                ? `Falha HTTP ${res.status} em script.googleusercontent.com`
-                : `Falha HTTP ${res.status}`;
-            res = null;
-        } catch (e) {
-            lastError = e.name === 'AbortError'
-                ? 'Tempo esgotado ao consultar o CSV do Drive'
-                : e.message;
-            res = null;
-        } finally {
-            clearTimeout(timeout);
-        }
-        if (attempt < maxAttempts) await new Promise(r => setTimeout(r, attempt * 1200));
-    }
-    if (!res) {
-        return {
-            checked: true,
-            updated: false,
-            error: `${lastError} após ${maxAttempts} tentativas. Use "Verificar agora" para repetir.`
-        };
-    }
-
-    try {
-        if (data.cadastroMigrado === true) {
-            return { checked: true, updated: false, cadastroMigrado: true };
-        }
-        if (!data.ok) {
-            return { checked: true, updated: false, error: data.error };
-        }
-
-        if (Number(data.apiVersion) < 12 || data.source !== 'drive-csv' ||
-            typeof data.content !== 'string' || !data.content.trim()) {
-            return { checked: true, updated: false, error: 'O GAS precisa da API 12 com o CSV de roteiros do Drive' };
-        }
-
-        const modifiedTime = Date.parse(data.modifiedTime);
-        if (!Number.isFinite(modifiedTime)) {
-            return { checked: true, updated: false, error: 'Data de modificação do CSV inválida' };
-        }
-
-        const lastSync = localStorage.getItem(LAST_CSV_DRIVE_SYNC_KEY);
-        if (lastSync && modifiedTime <= Date.parse(lastSync)) {
-            return { checked: true, updated: false };
-        }
-
-        const result = db.importRoteirosCsv(data.content);
-
-        if (result.roteiros === 0 && result.clientes === 0) {
-            return { checked: true, updated: false, warning: 'Nenhum roteiro/cliente retornado' };
-        }
-
-        localStorage.setItem(LAST_CSV_DRIVE_SYNC_KEY, data.modifiedTime);
-        return { checked: true, updated: true, ...result };
-    } catch (e) {
-        return { checked: true, updated: false, error: e.message };
-    }
-}
-
-export function getLastRoteirosDriveSyncLabel() {
-    const lastSync = localStorage.getItem(LAST_CSV_DRIVE_SYNC_KEY);
-    if (!lastSync) return 'Dados: nunca sincronizados do Drive';
-    const date = new Date(lastSync);
-    if (Number.isNaN(date.getTime())) return 'Dados: nunca sincronizados do Drive';
+export function getLastCadastroSyncLabel() {
+    const lastSync = localStorage.getItem(LAST_CADASTRO_SYNC_KEY);
+    const date = lastSync ? new Date(lastSync) : null;
+    if (!date || Number.isNaN(date.getTime())) return 'Cadastro: ainda não sincronizado';
     const data = date.toLocaleDateString('pt-BR');
     const hora = date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    return `Dados atualizados em ${data} às ${hora}`;
+    return `Cadastro sincronizado em ${data} às ${hora}`;
 }
 
 // GET com timeout e retry para os endpoints JSON do GAS. O redirecionamento
@@ -380,162 +297,6 @@ export async function sendChecklistToDrive(filename, pdfBase64) {
     }
 }
 
-export async function pushRoteiroChanges(changes) {
-    const url = getGasUrl();
-    if (!url) return { ok: false, error: 'URL do GAS não configurada' };
-    if (!changes.length) return { ok: true, count: 0, acceptedIds: [] };
-
-    const token = getGasRouteToken();
-    if (!token) {
-        return { ok: false, error: 'Token de alterações de roteiros não configurado' };
-    }
-
-    try {
-        const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify(withInstanceMeta({
-                action: 'routeChanges',
-                token,
-                changes
-            }, url))
-        });
-        if (!res.ok) {
-            return { ok: false, error: `Falha HTTP ${res.status}` };
-        }
-        return await res.json();
-    } catch (e) {
-        return { ok: false, error: e.message };
-    }
-}
-
-export async function syncPendingRoteiroChanges(db) {
-    let sentCount = 0;
-    let acceptedCount = 0;
-    let duplicateCount = 0;
-
-    for (let batchNumber = 0; batchNumber < 50; batchNumber++) {
-        const changes = db.getPendingRoteiroChanges(100);
-        if (!changes.length) {
-            return {
-                ok: true,
-                count: sentCount,
-                acceptedCount,
-                duplicateCount,
-                pending: 0
-            };
-        }
-
-        const result = await pushRoteiroChanges(changes);
-        if (!result.ok) {
-            return {
-                ...result,
-                count: sentCount,
-                pending: db.getPendingRoteiroChangesCount()
-            };
-        }
-
-        const batchIds = new Set(changes.map(change => change.change_id));
-        const acceptedIds = (result.acceptedIds || []).filter(id => batchIds.has(id));
-        const duplicateIds = (result.duplicateIds || []).filter(id => batchIds.has(id));
-        const confirmedIds = [...new Set([...acceptedIds, ...duplicateIds])];
-        if (!confirmedIds.length) {
-            return {
-                ok: false,
-                error: 'O GAS não confirmou nenhuma alteração do lote enviado',
-                count: sentCount,
-                pending: db.getPendingRoteiroChangesCount()
-            };
-        }
-
-        db.markRoteiroChangesSent(confirmedIds);
-        sentCount += confirmedIds.length;
-        acceptedCount += acceptedIds.length;
-        duplicateCount += duplicateIds.length;
-    }
-
-    return {
-        ok: false,
-        error: 'A fila excedeu o limite de segurança de 5.000 alterações por sincronização',
-        count: sentCount,
-        pending: db.getPendingRoteiroChangesCount()
-    };
-}
-
-export async function pushClienteChanges(changes) {
-    const url = getGasUrl();
-    if (!url) return { ok: false, error: 'URL do GAS não configurada' };
-    if (!changes.length) return { ok: true, count: 0, acceptedIds: [] };
-
-    const token = getGasRouteToken();
-    if (!token) {
-        return { ok: false, error: 'Token de alterações não configurado' };
-    }
-
-    try {
-        const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify(withInstanceMeta({ action: 'clientChanges', token, changes }, url))
-        });
-        if (!res.ok) {
-            return { ok: false, error: `Falha HTTP ${res.status}` };
-        }
-        return await res.json();
-    } catch (e) {
-        return { ok: false, error: e.message };
-    }
-}
-
-export async function syncPendingClienteChanges(db) {
-    let sentCount = 0;
-    let acceptedCount = 0;
-    let duplicateCount = 0;
-    let invalidCount = 0;
-
-    for (let batchNumber = 0; batchNumber < 50; batchNumber++) {
-        const changes = db.getPendingClienteChanges(100);
-        if (!changes.length) {
-            return { ok: true, count: sentCount, acceptedCount, duplicateCount, invalidCount, pending: 0 };
-        }
-
-        const result = await pushClienteChanges(changes);
-        if (!result.ok) {
-            return { ...result, count: sentCount, pending: db.getPendingClienteChangesCount() };
-        }
-
-        const batchIds = new Set(changes.map(change => change.change_id));
-        const acceptedIds = (result.acceptedIds || []).filter(id => batchIds.has(id));
-        const duplicateIds = (result.duplicateIds || []).filter(id => batchIds.has(id));
-        const invalidIds = (result.invalidIds || []).filter(id => batchIds.has(id));
-        const confirmedIds = [...new Set([...acceptedIds, ...duplicateIds])];
-        if (!confirmedIds.length && !invalidIds.length) {
-            return {
-                ok: false,
-                error: 'O GAS não confirmou nenhuma alteração do lote enviado',
-                count: sentCount,
-                pending: db.getPendingClienteChangesCount()
-            };
-        }
-
-        // Alteracoes invalidas (rejeitadas pela validacao do GAS) nunca vao
-        // ter sucesso reenviando - marcadas como enviadas pra nao travar a
-        // fila pra sempre, mas contadas a parte de aceitas/duplicadas.
-        db.markClienteChangesSent([...new Set([...confirmedIds, ...invalidIds])]);
-        sentCount += confirmedIds.length;
-        acceptedCount += acceptedIds.length;
-        duplicateCount += duplicateIds.length;
-        invalidCount += invalidIds.length;
-    }
-
-    return {
-        ok: false,
-        error: 'A fila excedeu o limite de segurança por sincronização',
-        count: sentCount,
-        pending: db.getPendingClienteChangesCount()
-    };
-}
-
 // --- Cadastro compartilhado (pontos e roteiros editados no app) ---
 // Envia o que mudou neste aparelho e recebe o que mudou nos outros, pela ação
 // cadastroSync do GAS (v14+). Conflitos: vence a edição mais recente.
@@ -570,16 +331,17 @@ export function syncNovidadesRoteiro(db, roteiroId) {
     return task;
 }
 
-export function syncCadastro(db, { importarCsv = false } = {}) {
+export function syncCadastro(db) {
     const current = cadastroSyncs.get(db);
-    if (current) {
-        if (!importarCsv || current.importarCsv) return current.task;
-        return current.task.then(result => result.migrado ? result : syncCadastro(db, { importarCsv: true }));
-    }
-    const task = runCadastroSync_(db, importarCsv)
+    if (current) return current;
+    const task = runCadastroSync_(db)
+        .then(result => {
+            if (result.ok) localStorage.setItem(LAST_CADASTRO_SYNC_KEY, new Date().toISOString());
+            return result;
+        })
         .catch(error => ({ ok: false, error: error.message }))
         .finally(() => cadastroSyncs.delete(db));
-    cadastroSyncs.set(db, { importarCsv, task });
+    cadastroSyncs.set(db, task);
     return task;
 }
 
@@ -602,30 +364,25 @@ async function postCadastro_(url, body) {
     }
 }
 
-async function runCadastroSync_(db, importarCsv) {
+async function runCadastroSync_(db) {
     const url = getGasUrl();
     if (!url) return { ok: false, skipped: true, error: 'URL do GAS não configurada' };
     const status = await getGasStatus();
     if (!status.ok) return status;
-    const migrado = status.cadastroMigrado === true;
-    let csv;
-    if (!migrado && importarCsv) {
-        csv = await checkAndImportRoteiros(db);
-    }
     const token = getGasRouteToken();
-    if (!token) return { ok: false, skipped: true, csv, migrado, error: 'Token de alterações não configurado' };
+    if (!token) return { ok: false, skipped: true, error: 'Token do cadastro não configurado' };
 
-    const total = { enviados: 0, recebidos: 0, excluidos: 0, invalidos: 0, avisos: [], csv, migrado, clientesSincronizados: false };
+    const total = { enviados: 0, recebidos: 0, excluidos: 0, invalidos: 0, avisos: [], clientesSincronizados: false };
     const opsPjConsideradas = new Set();
     const pontosRetidos = new Set();
     let erroPonto;
     for (let round = 0; round < CADASTRO_MAX_ROUNDS; round++) {
         const novasPjs = db.listarOperacoesCadastroPendentes().filter(op => op.tipo === 'pj' && !opsPjConsideradas.has(op.opId));
-        if ((round === 0 && (migrado || status.clientesConfigurado)) || novasPjs.length) {
+        if (round === 0 || novasPjs.length) {
             novasPjs.forEach(op => opsPjConsideradas.add(op.opId));
             const clientes = await sincronizarFilaClientes(db);
-            if (!clientes.ok && (migrado || novasPjs.length)) return { ...clientes, ...total };
-            total.clientesSincronizados ||= clientes.ok;
+            if (!clientes.ok) return { ...clientes, ...total };
+            total.clientesSincronizados = true;
         }
         const pendente = db.getCadastroPendente({
             maxPontos: 200, maxRoteiros: 100, somentePjsConfirmadas: true, ignorarPontos: pontosRetidos
@@ -657,7 +414,7 @@ async function runCadastroSync_(db, importarCsv) {
         }
 
         const invalidos = new Set(result.invalid?.pontos || []);
-        const retidos = pendente.pontos.filter(p => invalidos.has(p.id_rota) && (migrado || result.cadastroMigrado || p.pj_id));
+        const retidos = pendente.pontos.filter(p => invalidos.has(p.id_rota));
         retidos.forEach(p => pontosRetidos.add(p.id_rota));
         erroPonto ||= result.invalid?.pontosMotivos?.find(p => pontosRetidos.has(p.id_rota))?.motivo;
         const confirmados = pendente.pontos.filter(p => !pontosRetidos.has(p.id_rota));

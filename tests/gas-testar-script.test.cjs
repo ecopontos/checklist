@@ -68,7 +68,7 @@ test('somente leitura: passa numa copia preparada e nao grava nada', async () =>
   servidor.fechar();
   assert.equal(r.codigo, 0, r.saida);
   assert.match(r.saida, new RegExp(`OK\\s+GAS responde e informa a versão — API v${API_VERSION}`));
-  assert.match(r.saida, /roteiros\/v1: 5 clientes, 2 roteiros, 6 pontos/);
+  assert.match(r.saida, /OK\s+cadastroSync responde com o token — rev \d+, 6 pontos, 2 roteiros/);
   assert.match(r.saida, /OK\s+cadastroSync recusa token errado/);
   assert.match(r.saida, /PULOU grava um ponto/);
   assert.equal(JSON.stringify([...gas.sheets.keys()].map(n => [n, gas.sheets.get(n).rows.length])), antes, 'o modo leitura não pode gravar linhas');
@@ -80,7 +80,7 @@ test('com --escrever e --coletas: ponto, conflito, lapide e renomeacao de roteir
   const r = await rodarScript(servidor.url, ['--escrever', '--coletas', '--sim'], { GAS_TOKEN: token });
   servidor.fechar();
   assert.equal(r.codigo, 0, r.saida);
-  for (const trecho of ['grava um ponto e outro aparelho o recebe', 'edição mais antiga perde', 'edição mais nova vence',
+  for (const trecho of ['grava uma PJ no arquivo de clientes', 'grava um ponto e outro aparelho o recebe', 'edição mais antiga perde', 'edição mais nova vence',
     'registro inválido é descartado', 'exclusão vira lápide', 'renomear roteiro não zera a última coleta']) {
     assert.match(r.saida, new RegExp(`OK\\s+${trecho}`), trecho);
   }
@@ -106,18 +106,18 @@ test('sem token: pula o que precisa dele e ainda confere o resto', async () => {
   servidor.fechar();
   assert.equal(r.codigo, 0, r.saida);
   assert.match(r.saida, /PULOU cadastroSync responde com o token — informe o token/);
-  assert.match(r.saida, /OK\s+leitura de roteiros pelas abas/);
+  assert.match(r.saida, /OK\s+última coleta responde/);
 });
 
-test('detecta GAS antigo (API 13), pagina HTML de login e token que o GAS aceita errado', async () => {
+test('detecta GAS antigo (API 17), pagina HTML de login e token que o GAS aceita errado', async () => {
   const { gas, token } = await copiaPreparada();
 
   const antigo = await servidorGas(gas, { aoReceber: (metodo, alvo) =>
-    alvo.searchParams.get('action') === 'status' ? JSON.stringify({ ok: true, service: 'satelite-gas', apiVersion: 13, routeChangesConfigured: true }) : null });
+    alvo.searchParams.get('action') === 'status' ? JSON.stringify({ ok: true, service: 'satelite-gas', apiVersion: 17, routeChangesConfigured: true }) : null });
   let r = await rodarScript(antigo.url, [], { GAS_TOKEN: token });
   antigo.fechar();
   assert.equal(r.codigo, 1, r.saida);
-  assert.match(r.saida, /FALHA\s+GAS responde e informa a versão — API v13/);
+  assert.match(r.saida, /FALHA\s+GAS responde e informa a versão — API v17/);
 
   const login = await servidorGas(gas, { aoReceber: () => '<!DOCTYPE html><html>Fazer login</html>' });
   r = await rodarScript(login.url, [], { GAS_TOKEN: token });

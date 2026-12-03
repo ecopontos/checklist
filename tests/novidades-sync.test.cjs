@@ -18,11 +18,15 @@ async function device(gas){
   async function load(name){if(mods.has(name)) return mods.get(name);const m=new vm.SourceTextModule(fs.readFileSync(name,'utf8'),{context});mods.set(name,m);
     await m.link(s=>load(s.replace('./','')));await m.evaluate();return m;}
   h.db=(await load('database.js')).namespace.default; await h.db.init();
-  h.sync=(await load('google-sync.js')).namespace; return h;
+  h.sync=(await load('google-sync.js')).namespace;
+  // Toda parada tem PJ: cria a PJ neste aparelho e a parada ligada a ela.
+  h.novaParada=(idRota,roteiroId)=>{const pj=h.db.salvarEntidadeCadastro('pj',{nome:'Padaria'});
+    return h.db.criarPonto({idRota,cliente:'Padaria',roteiroId,pj_id:pj.id});};
+  return h;
 }
 test('dois aparelhos e aparelho novo convergem apos retorno salvo e sincronizado',async()=>{
   const gas=gasSetup(); gas.query(); const a=await device(gas),b=await device(gas);
-  const r=a.db.criarRoteiro('A'); a.db.criarPonto({idRota:'p1',cliente:'Padaria',roteiroId:r.id});
+  const r=a.db.criarRoteiro('A'); a.novaParada('p1',r.id);
   assert.equal((await a.sync.syncNovidadesRoteiro(a.db,r.id)).ok,true);
   await b.sync.syncCadastro(b.db); const rb=b.db.getRoteiros()[0];
   assert.equal((await b.sync.syncNovidadesRoteiro(b.db,rb.id)).ok,true);
@@ -37,7 +41,7 @@ test('dois aparelhos e aparelho novo convergem apos retorno salvo e sincronizado
 });
 test('falha remota e GAS antigo conservam novidade local',async()=>{
   const gas=gasSetup();gas.query();const a=await device(gas),r=a.db.criarRoteiro('A');
-  a.db.criarPonto({idRota:'p1',cliente:'Padaria',roteiroId:r.id});
+  a.novaParada('p1',r.id);
   await a.sync.syncNovidadesRoteiro(a.db,r.id); const id=a.db.getInclusaoAtual('p1').inclusao_id;
   a.offline=true; assert.equal((await a.sync.syncNovidadesRoteiro(a.db,r.id)).ok,false);
   a.offline=false;a.override={ok:true,apiVersion:16};assert.equal((await a.sync.syncNovidadesRoteiro(a.db,r.id)).ok,false);
@@ -46,7 +50,7 @@ test('falha remota e GAS antigo conservam novidade local',async()=>{
 module.exports={device};
 test('resposta de outro roteiro nao substitui estado conhecido',async()=>{
   const gas=gasSetup();gas.query();const a=await device(gas),r=a.db.criarRoteiro('A');
-  a.db.criarPonto({idRota:'p1',cliente:'Padaria',roteiroId:r.id});
+  a.novaParada('p1',r.id);
   await a.sync.syncNovidadesRoteiro(a.db,r.id);
   a.override={ok:true,apiVersion:17,novidadesRoteiros:true,roteiro_chave:'B',rev:999,inclusoes:[]};
   assert.equal((await a.sync.syncNovidadesRoteiro(a.db,r.id)).ok,false);

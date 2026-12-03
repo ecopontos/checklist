@@ -1,6 +1,6 @@
 # Cópia de teste do backend (GAS)
 
-Para testar o app (inclusive o cadastro compartilhado, API v14 ou posterior; a atual é a 15) sem acesso ao
+Para testar o app (cadastro compartilhado na API v18 ou posterior) sem acesso ao
 GAS e ao banco de produção, crie uma cópia no **seu** Google. Nada aqui toca a
 produção.
 
@@ -20,13 +20,13 @@ produção.
    - `AMBIENTE_TESTE` = `sim`
 4. Selecione a função `prepararTeste` e clique em **Executar**. Autorize o acesso
    a Planilhas e Drive. Ele cria:
-   - as abas `tblRoteiros`, `shtClientes`, `tblRotas` (6 pontos fictícios em 2
-     roteiros, um cliente em dois roteiros e um ponto inativo), `Coletas`,
-     `AlteracoesRoteiros`, `AlteracoesClientes`, `verdesagendados`,
-     `CadastroPontos` e `CadastroRoteiros`;
-   - o `ROUTE_CHANGES_TOKEN` (se ainda não existir) — **copie o valor mostrado em
-     "Registro de execução"**;
-   - duas pastas no seu Drive (CSV e checklists) e o `cstExportaCheckList.csv` de exemplo.
+   - as abas `Coletas`, `verdesagendados`, `CadastroPontos` e `CadastroRoteiros`;
+   - o `ROUTE_CHANGES_TOKEN`, o token do cadastro (se ainda não existir) — **copie
+     o valor mostrado em "Registro de execução"**;
+   - a pasta de checklists (`CHECKLISTS_FOLDER_ID`) e o arquivo de clientes
+     `cadastro-clientes.json` com 5 PJs fictícias (`CADASTRO_CLIENTES_FILE_ID`);
+   - um cadastro de exemplo gravado pelo mesmo caminho que o app usa: 2 roteiros e
+     6 paradas, uma PJ em dois roteiros e uma parada inativa.
 5. Execute `verificarTeste` e confirme que tudo aparece como `OK`.
 6. **Implantar → Nova implantação → App da Web** (Executar como: Eu; Quem tem
    acesso: Qualquer pessoa). Copie a URL que termina em `/exec`.
@@ -38,18 +38,18 @@ Depois do passo 6, o script `testar-gas.js` confere o backend pela URL, sem abri
 o app. Precisa do Node 18 ou mais novo e roda no seu computador:
 
 ```bash
-# só leitura: versão, roteiros, CSV, token errado, cadastroSync
+# só leitura: versão, última coleta, token errado, cadastroSync
 GAS_TOKEN=<token> node gas-teste/testar-gas.js "<URL do /exec>"
 
-# com gravação (SÓ NA CÓPIA DE TESTE): ponto, conflito, exclusão e renomear roteiro
+# com gravação (SÓ NA CÓPIA DE TESTE): PJ, parada, conflito, exclusão e renomear roteiro
 GAS_TOKEN=<token> node gas-teste/testar-gas.js "<URL do /exec>" --escrever --coletas
 ```
 
 - Mostra `OK`, `FALHA` ou `PULOU` para cada teste e termina com código 1 se algo falhar.
 - O token vai na variável `GAS_TOKEN` para não ficar no histórico do terminal.
 - Com `--escrever` ele pede para você digitar `teste` antes de gravar (ou use
-  `--sim`). Os registros ficam como `TESTE-...`: o ponto é marcado como excluído e
-  o roteiro `TESTE-ROT-...` permanece na aba `CadastroRoteiros` (apague as linhas
+  `--sim`). Os registros ficam como `TESTE-...`: a PJ `TESTE-PJ-...` fica no
+  arquivo de clientes, a parada é marcada como excluída e o roteiro `TESTE-ROT-...` permanece na aba `CadastroRoteiros` (apague as linhas
   à mão para limpar). `--coletas` também grava uma coleta de teste na aba
   `Coletas`, e depois disso `prepararTeste` não roda mais nessa planilha.
 - Nunca aponte `--escrever` para a produção: o cadastro é compartilhado entre os
@@ -62,22 +62,6 @@ GAS_TOKEN=<token> node gas-teste/testar-gas.js "<URL do /exec>" --escrever --col
   como padrão; assim o app de produção não passa a falar com a cópia.
 - O script se recusa a rodar sem `AMBIENTE_TESTE = sim` ou numa planilha cuja aba
   `Coletas` já tenha registros. Rodar de novo é seguro: abas com dados são
-  mantidas e o token, as pastas e o CSV não são recriados.
+  mantidas e o token, as pastas e o arquivo de clientes não são recriados.
 - Para recomeçar do zero, use outra planilha ou apague as abas e as propriedades
-  `DRIVE_FOLDER_ID` e `CHECKLISTS_FOLDER_ID`.
-- Sem as abas `tblRotas`/`shtClientes`/`tblRoteiros`, só as alterações de pontos
-  vindos do Access (fila legada) falham; o resto funciona.
-
-## Carregar o cadastro PJ e PF no piloto
-
-A carga usa um projeto isolado com as abas CadastroPontos, CadastroRoteiros e Coletas vazias. Faça primeiro a preparação acima. Antes de publicar o endpoint, carregue o lote conferido conforme o [roteiro de migração](../docs/migracao-cadastro-pj-pf.md).
-
-1. Crie cópias privadas de `cadastro.json` e `carga.json` no Drive de teste.
-2. Nas propriedades do projeto isolado, defina `PILOTO_PLANILHA_ID` com o mesmo ID de `SPREADSHEET_ID`, `PILOTO_CADASTRO_ORIGEM_ID` com o ID do primeiro JSON e `PILOTO_CARGA_ORIGEM_ID` com o ID do segundo. Defina também `PILOTO_CURSOR_MAXIMO` com o maior cursor de cadastro salvo pelos aparelhos participantes. Use zero quando todos os perfis forem novos.
-3. Execute `carregarPilotoCadastro`. A função valida o lote, cria uma cópia do cadastro de origem, carrega as abas e ativa o modo migrado no projeto de ensaio. Anote os totais, bytes e durações reportadas no registro de execução.
-4. Em perfis isolados, abra o endpoint e execute os casos de conferência do roteiro de migração. Se a preparação for interrompida, conserve a planilha e repita com os mesmos arquivos e propriedades. Para substituir o lote, use um novo projeto com uma nova planilha.
-
-
-## Extrair o retrato compartilhado
-
-Em um projeto de ensaio separado da carga, aponte `SPREADSHEET_ID` e `PILOTO_PLANILHA_ID` para uma cópia somente de conferência da planilha operacional. Defina `AMBIENTE_TESTE=sim` e `PILOTO_PASTA_RETRATO_ID` com o ID de uma pasta privada vazia. Quando já existir um cadastro compartilhado, configure `CADASTRO_CLIENTES_FILE_ID` com o ID de uma cópia isolada desse JSON. Execute apenas `retratarAbasPiloto`. A função lê as abas da cópia e grava `abas-compartilhadas.json` na pasta privada, com revisões, retiradas, inclusões antigas e atendimentos. Inclui `tblRotas`, `shtClientes` e `tblRoteiros` para reconciliar alterações que só existam nas abas legadas. Combine-o com o backup SQLite do app conforme o roteiro de migração.
+  `CHECKLISTS_FOLDER_ID`, `TESTE_CADASTRO_FOLDER_ID` e `CADASTRO_CLIENTES_FILE_ID`.

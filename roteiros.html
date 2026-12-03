@@ -289,7 +289,6 @@
                     <a href="agendamentos.html">📅 Agendamentos</a>
                     <a href="whatsapp-sender.html">📲 WhatsApp</a>
                     <a href="admin.html">⚙️ Admin</a>
-                    <a href="ajuda-integracao-access.html" target="_blank">🔄 Integração Access</a>
                     <a href="ajuda-coleta.html" target="_blank">❓ Ajuda</a>
                 </nav>
             </div>
@@ -313,9 +312,8 @@
             </button>
             <button class="btn btn-outline" onclick="openAddModal()">+ Novo Ponto</button>
             <button class="btn btn-outline" onclick="openRoteirosModal()">⚙ Gerenciar roteiros</button>
-            <button class="btn btn-outline" onclick="exportCsv()">⬇ Exportar CSV</button>
             <button class="btn btn-outline" style="border-color: #f1c40f; color: #f1c40f;" onclick="openLegacyModal()">
-                📦 Importar Legado (Access/Excel)
+                📦 Importar Legado (Excel)
             </button>
             <button class="btn btn-outline" style="border-color: var(--accent); color: var(--accent);" onclick="printChecklist()">
                 🖨️ Imprimir
@@ -399,9 +397,9 @@
         <div class="modal-content">
             <h2 id="modalTitle">Editar Ponto</h2>
             <p id="edicaoLegadoNota" class="subtitle" style="font-size: 0.8rem;">
-                Dados do cliente (nome, endereço, telefone) valem para <strong>todos os roteiros</strong> do cliente.
-                Ordem e status são deste roteiro. Para mudar a sequência, feche este formulário e use <strong>Organizar roteiro</strong>.
-                Alterações feitas aqui não são desfeitas pela importação do CSV do Access.
+                Parada antiga sem PJ vinculada: os dados (nome, endereço, telefone) valem só para esta parada.
+                Vincule uma PJ para compartilhar o cadastro do cliente entre roteiros.
+                Para mudar a sequência, feche este formulário e use <strong>Organizar roteiro</strong>.
             </p>
             <form id="editForm">
                 <div class="form-group">
@@ -475,7 +473,7 @@
         <div class="modal-content">
             <h2>Gerenciar roteiros</h2>
             <p class="subtitle" style="font-size: 0.8rem;">
-                Renomear um roteiro mantém o nome antigo como apelido: a importação do Access continua encontrando o roteiro.
+                Renomear um roteiro mantém o nome antigo como apelido: as coletas antigas continuam ligadas ao roteiro.
             </p>
             <div id="roteirosList" style="display:flex; flex-direction:column; gap:8px; max-height:45vh; overflow:auto;"></div>
             <form id="roteiroNovoForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:14px;">
@@ -519,12 +517,8 @@
     <script src="vendor/sql-wasm.js"></script>
     <script type="module">
         import db, { idRotaValido } from './database.js';
-        import { getGasUrl, syncPendingRoteiroChanges, syncPendingClienteChanges, syncCadastro, syncNovidadesRoteiro } from './google-sync.js';
+        import { syncCadastro, syncNovidadesRoteiro } from './google-sync.js';
         import { buscarPessoas, camposPontoComPj, dadosDoPontoMudaram, pontoTemEnderecoProprio, rotuloPessoa } from './clientes.js';
-
-        const urlCadastro = getGasUrl();
-        const chaveModoCadastro = 'app3_cadastro_migrado:' + urlCadastro;
-        let cadastroMigrado = Boolean(urlCadastro) && localStorage.getItem(chaveModoCadastro) !== 'false';
 
         const organizerState = {
             routeId: '',
@@ -588,11 +582,6 @@
             const status = document.getElementById('cadastroStatus');
             status.textContent = '☁ Sincronizando cadastro…';
             const result = await syncCadastro(db);
-            if (typeof result.migrado === 'boolean') {
-                cadastroMigrado = result.migrado;
-                localStorage.setItem(chaveModoCadastro, String(cadastroMigrado));
-                if (document.getElementById('editModal').style.display === 'flex') listarPjs();
-            }
             if (result.recebidos || result.excluidos) renderRoteiros();
             if (result.recebidos || result.excluidos || result.clientesSincronizados) renderClients();
             const clientesPendentes = db.listarOperacoesCadastroPendentes().length;
@@ -606,6 +595,7 @@
                 const pendentes = db.getCadastroPendenteCount();
                 status.textContent = `⚠ ${pendentes} alteração(ões) aguardando envio — ${result.error}`;
             }
+            return result;
         }
 
         function renderRoteiros() {
@@ -889,29 +879,11 @@
 
             window.closeOrganizer(true);
             renderClients();
-            sincronizarCadastro();
-            let syncResult;
-            try {
-                syncResult = await syncPendingRoteiroChanges(db);
-            } catch (error) {
-                syncResult = {
-                    ok: false,
-                    error: error.message,
-                    pending: db.getPendingRoteiroChangesCount()
-                };
-            }
-
-            if (!syncResult.ok) {
-                alert(
-                    `${applied.count} alteração(ões) salva(s) neste aplicativo. ` +
-                    `${syncResult.pending || 0} ainda aguardam envio ao GAS: ${syncResult.error || 'erro desconhecido'}`
-                );
-            } else {
-                alert(
-                    `${applied.count} posição(ões) atualizada(s). ` +
-                    `As alterações foram enviadas ao GAS e aplicadas na planilha.`
-                );
-            }
+            const syncResult = await sincronizarCadastro();
+            alert(syncResult.ok
+                ? `${applied.count} posição(ões) atualizada(s) e compartilhada(s) com os outros aparelhos.`
+                : `${applied.count} posição(ões) salva(s) neste aplicativo; o envio ao cadastro compartilhado ` +
+                  `fica pendente: ${syncResult.error || 'erro desconhecido'}`);
         };
 
         document.getElementById('organizerSearch').addEventListener('input', renderOrganizer);
@@ -933,7 +905,8 @@
         let pjsDisponiveis = [];
 
         function pjObrigatoria() {
-            return Boolean(pontoEditado?.pj_id || (!pontoEditado && cadastroMigrado));
+            // Paradas novas sempre têm PJ; só as antigas sem vínculo ficam livres.
+            return Boolean(pontoEditado?.pj_id || !pontoEditado);
         }
 
         function listarPjs(selecionada = formPj.value) {
@@ -1057,20 +1030,6 @@
             }
         };
 
-        async function queueAndSyncAccessChange(idRota) {
-            const queued = db.queueRoteiroChange(idRota);
-            if (!queued.queued) return;
-
-            const result = await syncPendingRoteiroChanges(db);
-            if (!result.ok) {
-                alert(
-                    'Alteração salva neste aplicativo, mas ainda não sincronizada: ' +
-                    (result.error || 'erro desconhecido') +
-                    '. Configure a integração na tela Admin.'
-                );
-            }
-        }
-
         window.toggleStatus = async (idRota, current) => {
             const ponto = db.getClienteByIdRota(idRota);
             if (ponto?.pj_id && current) {
@@ -1085,7 +1044,6 @@
             db.marcarPontosEditados(idRota);
             renderClients();
             sincronizarCadastro();
-            if (!ponto?.pj_id) await queueAndSyncAccessChange(idRota);
         };
 
         // Form Submit
@@ -1190,49 +1148,9 @@
                 return;
             }
 
-            // Campos de cliente que mudaram (valem para todos os roteiros dele).
-            const originais = {
-                Cliente: existing.cliente ?? '',
-                'Número': existing.numero ?? '',
-                Complemento: existing.complemento ?? '',
-                CEP: existing.cep ?? '',
-                Telefone1: existing.telefone1 ?? '',
-                Telefone2: existing.telefone2 ?? ''
-            };
-            const campos = {};
-            Object.keys(form).forEach(k => {
-                if (String(form[k] ?? '') !== String(originais[k] ?? '')) campos[k] = form[k];
-            });
-            const temCampoCliente = Object.keys(campos).length > 0;
-            if (idCliente && temCampoCliente) db.updateClienteLocal(idCliente, campos);
-
             closeModal('editModal');
             renderClients();
             sincronizarCadastro();
-
-            // Pontos criados no app (ids "APP-n") não existem no Access/planilha:
-            // são compartilhados pelo cadastro, mas não entram nas filas do Access.
-            if (!/^\d+$/.test(String(existing.id_rota))) return;
-
-            // Ordem/status/roteiro do ponto (subprojeto A)
-            await queueAndSyncAccessChange(existing.id_rota);
-
-            // Dados do cliente (subprojeto B)
-            if (temCampoCliente && !idCliente) {
-                alert('Dados do cliente salvos localmente. Este ponto ainda não tem vínculo de cliente na planilha; a sincronização virá quando o cliente existir lá.');
-            } else if (temCampoCliente && idCliente) {
-                const q = db.queueClienteChange(idCliente, campos);
-                if (q.queued) {
-                    const result = await syncPendingClienteChanges(db);
-                    if (!result.ok) {
-                        alert(
-                            'Dados do cliente salvos neste aplicativo, mas ainda não sincronizados: ' +
-                            (result.error || 'erro desconhecido') +
-                            '. Configure a integração na tela Admin.'
-                        );
-                    }
-                }
-            }
         };
 
         window.excluirPontoAtual = () => {
@@ -1303,8 +1221,6 @@
             renderRoteirosModal();
             sincronizarCadastro();
         };
-
-        window.exportCsv = () => db.downloadRoteirosCsv();
 
         // Ações da tabela por delegação: o id_rota vai em data-*, nunca dentro de
         // código de um atributo onclick, onde o navegador desfaz o escape

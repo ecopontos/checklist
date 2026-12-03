@@ -12,7 +12,6 @@ const PRECACHE = [
     'admin.html',
     'agendamentos.html',
     'ajuda-coleta.html',
-    'ajuda-integracao-access.html',
     'analise.html',
     'clientes.html',
     'coleta-checklist.html',

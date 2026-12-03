@@ -35,9 +35,12 @@ async function device(gas, { token = gas.token, gasVersion, onPost } = {}) {
 
 const ponto = (d, id) => d.db.getClienteByIdRota(id);
 const nomes = d => d.db.getRoteiros().map(r => r.nome).sort();
+// Toda parada precisa de uma PJ; esta cria uma no aparelho.
+const novaPj = (d, nome = 'Empresa') => d.db.salvarEntidadeCadastro('pj', { nome });
+const parada = (d, roteiroId, dados = {}) => d.db.criarPonto({ roteiroId, pj_id: novaPj(d, dados.cliente || 'Empresa').id, ...dados });
 
-test('PJ e paradas criadas offline chegam a um aparelho vazio no modo migrado', async () => {
-  const gas = harness({ migrado: true }), a = await device(gas), b = await device(gas);
+test('PJ e paradas criadas offline chegam a um aparelho vazio', async () => {
+  const gas = harness(), a = await device(gas), b = await device(gas);
   const rota = a.db.criarRoteiro('ROTA');
   const pj = a.db.salvarEntidadeCadastro('pj', { id: 'empresa', nome: 'Nome atual', logradouro: 'Rua cadastral', numero: '8' });
   a.db.criarPonto({ idRota: 'p1', cliente: 'Nome antigo', logradouro: 'Antiga', roteiroId: rota.id, pj_id: pj.id });
@@ -46,9 +49,8 @@ test('PJ e paradas criadas offline chegam a um aparelho vazio no modo migrado', 
   const envio = await a.sync();
   assert.equal(envio.ok, true, envio.error);
   assert.equal(a.db.getCadastroPendenteCount(), 0);
-  const carga = await b.sync({ importarCsv: true });
+  const carga = await b.sync();
   assert.equal(carga.ok, true, carga.error);
-  assert.equal(carga.migrado, true);
   assert.equal(ponto(b, 'p1').pj_id, pj.id);
   assert.equal(ponto(b, 'p1').cliente, 'Nome atual');
   assert.equal(ponto(b, 'p1').logradouro, 'Rua cadastral');
@@ -77,7 +79,7 @@ test('PJ e paradas criadas offline chegam a um aparelho vazio no modo migrado', 
 });
 
 test('uma parada de PJ recusada continua pendente e não é publicada', async () => {
-  const gas = harness({ migrado: true }), a = await device(gas);
+  const gas = harness(), a = await device(gas);
   const rota = a.db.criarRoteiro('ROTA');
   const pj = a.db.salvarEntidadeCadastro('pj', { id: 'empresa', nome: 'Empresa' });
   a.db.criarPonto({ idRota: 'p1', roteiroId: rota.id, pj_id: pj.id });
@@ -89,7 +91,7 @@ test('uma parada de PJ recusada continua pendente e não é publicada', async ()
 });
 
 test('um delta remoto mais novo preserva a edição de ponto recusada', async () => {
-  const gas = harness({ migrado: true }), a = await device(gas);
+  const gas = harness(), a = await device(gas);
   const rota = a.db.criarRoteiro('ROTA');
   const pj = a.db.salvarEntidadeCadastro('pj', { id: 'empresa', nome: 'Empresa' });
   a.db.criarPonto({ idRota: 'p1', roteiroId: rota.id, pj_id: pj.id });
@@ -107,7 +109,7 @@ test('um delta remoto mais novo preserva a edição de ponto recusada', async ()
 });
 
 test('uma chamada concorrente sincroniza PJ e parada criadas durante o primeiro envio', async () => {
-  const gas = harness({ migrado: true });
+  const gas = harness();
   let segunda;
   const a = await device(gas, { onPost: body => {
     if (body.action !== 'cadastroSync' || segunda) return;
@@ -124,7 +126,7 @@ test('uma chamada concorrente sincroniza PJ e parada criadas durante o primeiro 
 });
 
 test('carga de revisão zero continua após uma parada inválida', async () => {
-  const gas = harness({ migrado: true });
+  const gas = harness();
   const sh = new Sheet();
   sh.rows = [Array.from(gas.context.CADASTRO_PONTOS_HEADERS)];
   for (let i = 1; i <= 1502; i++) {
@@ -148,9 +150,8 @@ test('carga de revisão zero continua após uma parada inválida', async () => {
 test('roteiro e ponto criados num aparelho aparecem no outro', async () => {
   const gas = harness();
   const a = await device(gas), b = await device(gas);
-  a.db.importRoteirosCsv(csv(linha(1, 'SAT01', 'Do Access')));
   const novo = a.db.criarRoteiro('ESCOLAS', 'Organicos');
-  const id = a.db.criarPonto({ cliente: 'Padaria', roteiroId: novo.id, logradouro: 'Rua Nova', cep: '01001000' });
+  const id = parada(a, novo.id, { cliente: 'Padaria', endereco_proprio: true, logradouro: 'Rua Nova', cep: '01001000' });
   assert.equal(a.db.getCadastroPendenteCount() > 0, true);
 
   const ra = await a.sync();
@@ -168,68 +169,69 @@ test('roteiro e ponto criados num aparelho aparecem no outro', async () => {
   assert.equal((await b.sync()).recebidos, 0);
 });
 
-test('edicao de um aparelho chega ao outro e a importacao do Access nao a desfaz', async () => {
+test('edicao de um aparelho chega ao outro e a importacao manual de CSV nao a desfaz', async () => {
   const gas = harness();
   const a = await device(gas), b = await device(gas);
-  const base = csv(linha(1, 'SAT01', 'Original 1', 1), linha(2, 'SAT01', 'Original 2', 2));
-  a.db.importRoteirosCsv(base); b.db.importRoteirosCsv(base);
-
-  ponto(a, '1');
-  a.db.upsertCliente({ idRota: '1', Cliente: 'Editado em A', logradouro: 'Rua A', Número: '10', CEP: '88000000', Telefone1: '', Telefone2: '',
-    roteiro_id: ponto(a, '1').roteiro_id, Ordem: 1, ativo: true }, { origemApp: true });
+  const rota = a.db.criarRoteiro('SAT01');
+  const p1 = parada(a, rota.id, { idRota: '1', cliente: 'Original 1', endereco_proprio: true, logradouro: 'Rua A' });
+  parada(a, rota.id, { idRota: '2', cliente: 'Original 2', endereco_proprio: true, logradouro: 'Rua B' });
   await a.sync(); await b.sync();
-  assert.equal(ponto(b, '1').cliente, 'Editado em A');
-  assert.equal(ponto(b, '2').cliente, 'Original 2');
 
-  b.db.importRoteirosCsv(base);
-  assert.equal(ponto(b, '1').cliente, 'Editado em A', 'CSV antigo nao sobrescreve o que veio de outro aparelho');
+  a.db.upsertCliente({ idRota: p1, Cliente: 'Original 1', logradouro: 'Rua Editada em A', Número: '10', CEP: '88000000', Telefone1: '', Telefone2: '',
+    roteiro_id: ponto(a, p1).roteiro_id, Ordem: 1, ativo: true, endereco_proprio: true }, { origemApp: true });
+  await a.sync(); await b.sync();
+  assert.equal(ponto(b, '1').logradouro, 'Rua Editada em A');
+  assert.equal(ponto(b, '2').logradouro, 'Rua B');
+
+  b.db.importRoteirosCsv(csv(linha(1, 'SAT01', 'Original 1', 1)));
+  assert.equal(ponto(b, '1').logradouro, 'Rua Editada em A', 'CSV antigo nao sobrescreve o que veio de outro aparelho');
 });
 
 test('conflito: a edicao mais recente vence nos dois aparelhos', async () => {
   const gas = harness();
   const a = await device(gas), b = await device(gas);
-  const base = csv(linha(1, 'SAT01', 'Original'));
-  a.db.importRoteirosCsv(base); b.db.importRoteirosCsv(base);
-  const edita = (d, nome, quando) => {
-    d.db.upsertCliente({ idRota: '1', Cliente: nome, logradouro: 'Rua A', Número: '10', CEP: '1', Telefone1: '', Telefone2: '',
-      roteiro_id: ponto(d, '1').roteiro_id, Ordem: 1, ativo: true }, { origemApp: true });
+  const rota = a.db.criarRoteiro('SAT01');
+  parada(a, rota.id, { idRota: '1', cliente: 'Empresa', endereco_proprio: true, logradouro: 'Original' });
+  await a.sync(); await b.sync();
+  const edita = (d, rua, quando) => {
+    d.db.upsertCliente({ idRota: '1', Cliente: 'Empresa', logradouro: rua, Número: '10', CEP: '1', Telefone1: '', Telefone2: '',
+      roteiro_id: ponto(d, '1').roteiro_id, Ordem: 1, ativo: true, endereco_proprio: true }, { origemApp: true });
     d.db.db.run('UPDATE clientes SET editado_em = ? WHERE id_rota = ?', [quando, '1']);
   };
-  edita(a, 'Mais nova (A)', new Date(Date.now() - 1000).toISOString());
-  edita(b, 'Mais velha (B)', new Date(Date.now() - 60000).toISOString());
+  // As duas edições são posteriores à criação da parada; a de A é a mais recente.
+  edita(a, 'Mais nova (A)', new Date(Date.now() + 2000).toISOString());
+  edita(b, 'Mais velha (B)', new Date(Date.now() + 1000).toISOString());
   await a.sync();
   const rb = await b.sync();
   assert.equal(rb.ok, true, rb.error);
-  assert.equal(ponto(b, '1').cliente, 'Mais nova (A)');
+  assert.equal(ponto(b, '1').logradouro, 'Mais nova (A)');
   assert.equal(b.db.getCadastroPendenteCount(), 0);
   await a.sync();
-  assert.equal(ponto(a, '1').cliente, 'Mais nova (A)');
+  assert.equal(ponto(a, '1').logradouro, 'Mais nova (A)');
 });
 
-test('renomear roteiro propaga; o Access continua vendo o nome original', async () => {
+test('renomear roteiro propaga e mantem o nome original como apelido', async () => {
   const gas = harness();
   const a = await device(gas), b = await device(gas);
-  const base = csv(linha(1, 'SAT01', 'A', 1));
-  a.db.importRoteirosCsv(base); b.db.importRoteirosCsv(base);
+  const sat = a.db.criarRoteiro('SAT01');
+  parada(a, sat.id, { idRota: '1', cliente: 'A' });
+  await a.sync(); await b.sync();
 
-  const sat = a.db.getRoteiros()[0];
   a.db.atualizarRoteiro(sat.id, { nome: 'SAT-01', tipoResiduo: 'Organicos' });
   await a.sync(); await b.sync();
   assert.deepEqual(nomes(b), ['SAT-01']);
-  b.db.importRoteirosCsv(base);
+  assert.equal(b.db.getRoteiros()[0].tipo_residuo, 'Organicos');
+  b.db.importRoteirosCsv(csv(linha(1, 'SAT01', 'A', 1)));
   assert.deepEqual(nomes(b), ['SAT-01'], 'reimportar nao recria SAT01');
-
-  const queued = a.db.queueRoteiroChange('1');
-  assert.equal(queued.change.roteiro, 'SAT01', 'fila do Access usa o nome original');
-  const ordem = a.db.applyRoteiroOrder(ponto(a, '1').roteiro_id, ['1']);
-  assert.equal(ordem.count, 0);
 });
 
 test('reordenar no organizador propaga a nova ordem', async () => {
   const gas = harness();
   const a = await device(gas), b = await device(gas);
-  const base = csv(linha(1, 'SAT01', 'A', 1), linha(2, 'SAT01', 'B', 2));
-  a.db.importRoteirosCsv(base); b.db.importRoteirosCsv(base);
+  const rota = a.db.criarRoteiro('SAT01');
+  parada(a, rota.id, { idRota: '1', cliente: 'A', ordem: 1 });
+  parada(a, rota.id, { idRota: '2', cliente: 'B', ordem: 2 });
+  await a.sync(); await b.sync();
   a.db.applyRoteiroOrder(ponto(a, '1').roteiro_id, ['2', '1']);
   await a.sync(); await b.sync();
   assert.equal(Number(ponto(b, '2').ordem), 1);
@@ -240,7 +242,7 @@ test('exclusao propaga; aparelho com coletas do ponto apenas o inativa', async (
   const gas = harness();
   const a = await device(gas), b = await device(gas), c = await device(gas);
   const sat = a.db.criarRoteiro('NOVO');
-  const id = a.db.criarPonto({ cliente: 'Temporario', roteiroId: sat.id });
+  const id = parada(a, sat.id, { cliente: 'Temporario' });
   await a.sync(); await b.sync(); await c.sync();
   c.db.saveColetaOperation({ operationId: 'op', data: '2026-10-01', roteiro: 'NOVO',
     entries: [{ id_rota: id, quantidade: 1, intercorrencia: '', cliente: 'Temporario', sync_id: 's1' }] });
@@ -261,7 +263,7 @@ test('GAS antigo (sem cadastroSync) e detectado e nada e dado como enviado', asy
   a.db.criarRoteiro('NOVO');
   const r = await a.sync();
   assert.equal(r.ok, false);
-  assert.match(r.error, /API v14/);
+  assert.match(r.error, /sincronização de clientes|API v14/);
   assert.equal(a.db.getCadastroPendenteCount(), 1, 'continua pendente');
 });
 
@@ -288,7 +290,8 @@ test('mais de um lote: 450 pontos sao enviados e recebidos por inteiro', async (
   const gas = harness();
   const a = await device(gas), b = await device(gas);
   const rot = a.db.criarRoteiro('GRANDE');
-  for (let i = 0; i < 450; i++) a.db.criarPonto({ cliente: `Cliente ${i}`, roteiroId: rot.id });
+  const pj = novaPj(a);
+  for (let i = 0; i < 450; i++) a.db.criarPonto({ cliente: `Cliente ${i}`, roteiroId: rot.id, pj_id: pj.id });
   const ra = await a.sync();
   assert.equal(ra.ok, true, ra.error);
   assert.equal(ra.enviados, 451);
@@ -357,7 +360,7 @@ test('resolução feita durante flush cancela sucessoras do lote seguinte', asyn
 });
 
 test('retirar ponto e PJ offline confirma ambos sem conflito', async () => {
-  const gas = harness({ migrado: true }), a = await device(gas), b = await device(gas);
+  const gas = harness(), a = await device(gas), b = await device(gas);
   const rota = a.db.criarRoteiro('ROTA');
   const pj = a.db.salvarEntidadeCadastro('pj', { nome: 'Empresa' });
   const id = a.db.criarPonto({ roteiroId: rota.id, pj_id: pj.id });
@@ -368,12 +371,12 @@ test('retirar ponto e PJ offline confirma ambos sem conflito', async () => {
   assert.equal(a.db.listarConflitosCadastro().length, 0);
   assert.equal(a.db.listarOperacoesCadastroPendentes().length, 0);
   assert.equal((await b.sync()).ok, true);
-  assert.equal(b.db.listarEntidadesCadastro('pj').length, 0);
+  assert.deepEqual(Array.from(b.db.listarEntidadesCadastro('pj'), p => p.id), ['pj-teste'], 'so a PJ de base do GAS simulado');
 });
 
 test('dois aparelhos criam paradas offline com identidades independentes', async () => {
   const gas = harness(), a = await device(gas), b = await device(gas);
-  const criar = (d, nome) => d.db.criarPonto({ roteiroId: d.db.criarRoteiro('SAT').id, cliente: nome });
+  const criar = (d, nome) => parada(d, d.db.criarRoteiro('SAT').id, { cliente: nome });
   const primeiro = criar(a, 'Primeiro'), segundo = criar(b, 'Segundo');
   assert.notEqual(primeiro, segundo);
   await a.sync(); await b.sync(); await a.sync();
@@ -382,7 +385,7 @@ test('dois aparelhos criam paradas offline com identidades independentes', async
 });
 
 test('ponto invalido de outra PJ permite confirmar retirada independente', async () => {
-  const gas = harness({ migrado: true }), a = await device(gas), b = await device(gas);
+  const gas = harness(), a = await device(gas), b = await device(gas);
   const rota = a.db.criarRoteiro('ROTA');
   const pjA = a.db.salvarEntidadeCadastro('pj', { nome: 'Retirar' });
   const pjB = a.db.salvarEntidadeCadastro('pj', { nome: 'Manter' });
@@ -397,5 +400,5 @@ test('ponto invalido de outra PJ permite confirmar retirada independente', async
   assert.equal(a.db.listarOperacoesCadastroPendentes().length, 0);
   assert.equal(a.db.listarConflitosCadastro().length, 0);
   assert.equal((await b.sync()).ok, true);
-  assert.deepEqual(Array.from(b.db.listarEntidadesCadastro('pj'), p => p.nome), ['Manter']);
+  assert.deepEqual(Array.from(b.db.listarEntidadesCadastro('pj'), p => p.nome).filter(n => n !== 'PJ Teste'), ['Manter']);
 });

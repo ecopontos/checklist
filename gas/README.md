@@ -1,5 +1,17 @@
 # Deploy do Web App (Code.gs)
 
+## Cadastro só pelo app — API 18
+
+O cadastro não tem mais fonte externa. Paradas, roteiros, PJs e PFs vêm
+apenas do próprio app, sincronizados por `cadastroSync` (abas `CadastroPontos` e
+`CadastroRoteiros`) e `clientesSync` (arquivo JSON em `CADASTRO_CLIENTES_FILE_ID`).
+A API 18 removeu a leitura do CSV do Drive (`roteirosCsv`), o snapshot das abas
+legadas (`GET <URL>` sem `action` e `?action=roteiros`), as filas
+`routeChanges`/`clientChanges` e as consultas `getRouteChanges`/`confirmRouteChanges`.
+Toda parada ativa precisa de uma PJ (`pj_id`). As abas `tblRotas`, `shtClientes`,
+`tblRoteiros`, `AlteracoesRoteiros` e `AlteracoesClientes` e a propriedade
+`DRIVE_FOLDER_ID` não são mais usadas e podem ser arquivadas.
+
 ## Novas inclusões — app 1.8.0 / API 17
 
 Esta versão acrescenta a capacidade `novidadesRoteiros` no status e a ação POST
@@ -8,18 +20,15 @@ Esta versão acrescenta a capacidade `novidadesRoteiros` no status e a ação PO
 `Inclusao` é acrescentada ao fim de `CadastroPontos`; `Inclusao ID` e `Roteiro Chave`
 ocupam as colunas 9 e 10 de `Coletas`. As primeiras oito colunas permanecem iguais.
 
-Na implantação futura, atualizar o GAS antes de distribuir o app. Com o CSV
-acessível, realizar uma consulta autenticada de novidades para um roteiro e
-confirmar resposta `ok:true`, `apiVersion:17` e `novidadesRoteiros:true`. Isso
+Na implantação futura, atualizar o GAS antes de distribuir o app. Realizar uma
+consulta autenticada de novidades para um roteiro e confirmar resposta `ok:true`
+e `novidadesRoteiros:true`. Isso
 estabelece uma única base inicial, compartilhada por todos os aparelhos, registrada
 na propriedade `NOVIDADES_BASELINE_V1`. A base inicial não recebe o destaque NOVO.
 Não apagar essa propriedade nem a aba para reinicializar um aparelho.
 
-O cadastro efetivo vem do CSV mais recente do Drive com sobreposição de
-`CadastroPontos` e dos aliases de `CadastroRoteiros`. A data de inclusão pelo CSV
-é a modificação da versão que primeiro apresentou o vínculo, pois o arquivo não
-informa a hora real do cadastro. Inclusões feitas no app têm identidade e data
-próprias. A importação da mesma lista em um aparelho novo não cria novidades.
+O cadastro efetivo vem de `CadastroPontos` (paradas não excluídas) e dos aliases
+de `CadastroRoteiros`. Inclusões feitas no app têm identidade e data próprias. A importação da mesma lista em um aparelho novo não cria novidades.
 
 O destaque termina após retorno salvo com quantidade positiva ou intercorrência,
 na data da inclusão ou depois, para o mesmo episódio e roteiro. Coletas de apps
@@ -35,22 +44,22 @@ O código preparado no repositório não atualiza automaticamente o deploy remot
 
 1. Crie uma planilha Google Sheets (vazia, qualquer nome) — copie o ID dela
    da URL: `https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit`.
-2. Crie uma pasta no Google Drive onde o arquivo `cstExportaCheckList.csv`
-   será colocado a cada exportação do Access — copie o ID dela da URL:
-   `https://drive.google.com/drive/folders/<DRIVE_FOLDER_ID>`.
+2. Crie no Google Drive um arquivo de clientes vazio, `cadastro-clientes.json`,
+   com o conteúdo `{"schemaVersion":1,"rev":0,"pjs":[],"pfs":[],"vinculos":[],"recibos":[]}`
+   e copie o ID dele da URL.
 3. Acesse https://script.google.com/, crie um novo projeto.
 4. Apague o conteúdo padrão de `Code.gs` e cole o conteúdo de
    `gas/Code.gs` deste repositório.
-5. Crie também uma pasta separada no Google Drive para os PDFs de checklist
-   (não a mesma do CSV) e copie o ID dela da URL, do mesmo jeito que no
-   passo 2.
+5. Crie também uma pasta no Google Drive para os PDFs de checklist e copie o
+   ID dela da URL (`https://drive.google.com/drive/folders/<ID>`).
 6. Em "Configurações do projeto" (ícone de engrenagem) > "Propriedades do
    script", adicione:
    - `SPREADSHEET_ID` = o ID copiado no passo 1
-   - `DRIVE_FOLDER_ID` = o ID copiado no passo 2
+   - `CADASTRO_CLIENTES_FILE_ID` = o ID do arquivo do passo 2
    - `CHECKLISTS_FOLDER_ID` = o ID da pasta de checklists criada agora
-   - `ROUTE_CHANGES_TOKEN` = um segredo compartilhado com pelo menos 32
-     caracteres (`A-Z`, `a-z`, `0-9`, hífen ou sublinhado)
+   - `ROUTE_CHANGES_TOKEN` = o token do cadastro, um segredo compartilhado
+     pelos apps com pelo menos 32 caracteres (`A-Z`, `a-z`, `0-9`, hífen ou
+     sublinhado)
 7. Clique em "Implantar" > "Nova implantação" > tipo "App da Web".
    - Executar como: **Eu** (sua conta)
    - Quem tem acesso: **Qualquer pessoa**
@@ -77,37 +86,15 @@ ela preserva o ponto de entrada público quando o projeto é enviado pelo
 
 ## Teste manual pós-deploy
 
-Depois de colocar um `cstExportaCheckList.csv` na pasta configurada, teste
-com `curl` (substitua `<URL>` pela URL do passo 9):
-
-O arquivo exportado pelo Access pode permanecer em UTF-16LE. O GAS detecta
-UTF-16LE/UTF-16BE (com ou sem BOM) e UTF-8 automaticamente antes de enviar
-o conteúdo ao aplicativo.
+Teste com `curl` (substitua `<URL>` pela URL do passo 9):
 
 ```bash
 curl "<URL>?action=status"
 ```
 
-Esperado: `{"ok":true,"service":"satelite-gas","apiVersion":16,"routeChangesConfigured":true,"cadastro":true}`.
-
-```bash
-curl "<URL>?action=roteirosCsv"
-```
-
-Esperado: JSON com `"ok":true`, `"apiVersion":16`, `"source":"drive-csv"`,
-`"content":"Fonte;idRota;..."`, `"modifiedTime"` e `"encoding":"UTF-16LE"`
-para o arquivo do Access. O GAS escolhe o arquivo mais recente caso existam
-cópias com o mesmo nome. O app usa `roteirosCsv`. `GET <URL>` (sem `action`) e
-`?action=roteiros` devolvem, desde a API 15, o snapshot normalizado
-`roteiros/v1` montado das abas do Sheets (ver "Snapshot de roteiros (API v15)"
-abaixo); o formato achatado antigo (`rows`, `count`) não existe mais.
-
-O CSV deve manter o cabeçalho exportado pelo Access, incluindo `idRota`,
-`Ordem`, `Roteiro`, `Cliente` e `logradouro`. O app aceita tanto
-`Tipo de Resíduo` quanto `TipoResiduo`. A importação automática funciona no
-app instalado e no navegador, desde que a URL do GAS esteja configurada.
-O processo que gera o CSV precisa colocá-lo nessa pasta do Drive; este
-repositório contém o leitor, não um publicador do export do Access.
+Esperado: `"ok":true`, `"service":"satelite-gas"`, `"apiVersion":18`,
+`"routeChangesConfigured":true` (token do cadastro definido),
+`"clientesConfigurado":true` e `"cadastro":true`.
 
 ```bash
 curl -X POST "<URL>" -H "Content-Type: text/plain;charset=utf-8" \
@@ -168,22 +155,6 @@ Esperado: `{"ok":true}`, e um arquivo `Checklist_TESTE_2026-01-01.pdf` na
 pasta configurada em `CHECKLISTS_FOLDER_ID`. Rodar o mesmo comando de novo
 deve substituir esse arquivo (mesmo nome), não duplicar.
 
-### Alterações de roteiros vindas do app
-
-O app envia alterações de pontos existentes com a ação `routeChanges`. O GAS
-cria automaticamente a aba `AlteracoesRoteiros` na planilha configurada em
-`SPREADSHEET_ID`. Cada alteração é identificada por um `Change ID`, portanto um
-reenvio não duplica a operação.
-
-Somente este fluxo usa o `ROUTE_CHANGES_TOKEN`; as rotas históricas de leitura
-do CSV e de envio de coletas permanecem compatíveis. O token deve ser informado
-na tela Admin do app e no frontend Access integrado. A consulta do Access e a
-confirmação das linhas processadas são feitas por `POST`, evitando expor o
-segredo na URL.
-
-O procedimento completo de instalação e piloto está em
-[`docs/INTEGRACAO_ACCESS_ROTEIROS.md`](../docs/INTEGRACAO_ACCESS_ROTEIROS.md).
-
 ## Publicação automatizada com GitHub Actions
 
 O workflow `.github/workflows/deploy-gas.yml` publica o conteúdo de `gas/`
@@ -213,7 +184,7 @@ endpoint `action=status`.
 
 Para rollback, execute novamente informando em `target_version` o número de
 uma versão GAS anterior. As propriedades do script
-(`SPREADSHEET_ID`, `DRIVE_FOLDER_ID`, `CHECKLISTS_FOLDER_ID` e
+(`SPREADSHEET_ID`, `CHECKLISTS_FOLDER_ID`, `CADASTRO_CLIENTES_FILE_ID` e
 `ROUTE_CHANGES_TOKEN`) não são
 alteradas pelo workflow.
 
@@ -254,8 +225,8 @@ retornadas em `warning` e exibidas pelo app como substituição incompleta.
 Os indicadores de coletas, ranking, intercorrências e resumo mensal usam o
 histórico remoto mais as pendências locais, sem repetir `syncId`. Se a
 consulta falhar, o painel identifica que está mostrando somente dados locais.
-Pontos e roteiros continuam vindo do cadastro local, atualizado pelo CSV do
-Drive via GAS. A agenda cobre hoje e os seis dias seguintes no fuso
+Pontos e roteiros continuam vindo do cadastro local, sincronizado com o
+cadastro compartilhado do GAS. A agenda cobre hoje e os seis dias seguintes no fuso
 `America/Sao_Paulo`. Edições de agendamentos invalidam o cache geral e o filtrado por data.
 
 O [ADR-0001](../docs/adr/0001-indicadores-dashboard-periodos-e-qualidade-dados.md)
@@ -276,14 +247,6 @@ Para disponibilizar essas correções, atualize a implantação existente do GAS
 com `gas/Code.gs` e distribua o frontend incluindo `dashboard.html` e
 `dashboard.js` e `dashboard-metrics.js`. Testar o código local não atualiza a
 implantação de produção nem o instalador já gerado.
-
-## Arquivos duplicados no Drive
-
-Se a pasta configurada acabar com mais de um arquivo chamado
-`cstExportaCheckList.csv` (por exemplo, por engano ao enviar um novo em vez
-de substituir o existente), `roteirosCsv` escolhe o de modificação mais
-recente. Ainda assim, mantenha apenas um arquivo com esse nome na pasta para
-evitar ambiguidade quando duas cópias tiverem o mesmo horário.
 
 ## Agendamentos de coleta (aba "verdesagendados")
 
@@ -356,16 +319,18 @@ Esperado: `{"ok":true,"fotos":[{"nome":"foto_1.jpg","slot":"foto_1"}]}`
 não tiver pasta de fotos, retorna `{"ok":true,"fotos":[]}`.
 
 
-## Cadastro compartilhado (API v14 ou posterior)
+## Cadastro compartilhado
 
-A versão 14 adicionou a ação `cadastroSync`, que permite vários aparelhos
-compartilharem os pontos e roteiros criados ou editados no app. Ela continua
-igual na versão atual (15); o app exige a 14 ou posterior.
+A ação `cadastroSync` permite vários aparelhos compartilharem as paradas e os
+roteiros criados ou editados no app; `clientesSync` faz o mesmo com PJs, PFs e
+vínculos no arquivo `CADASTRO_CLIENTES_FILE_ID`. Este é o único cadastro: não há
+importação de outra fonte.
 
-- **Nada novo para configurar:** usa `SPREADSHEET_ID` e o mesmo
+- **Configuração:** usa `SPREADSHEET_ID`, `CADASTRO_CLIENTES_FILE_ID` e o
   `ROUTE_CHANGES_TOKEN`. As abas `CadastroPontos` e `CadastroRoteiros` são
-  criadas sozinhas na primeira sincronização. Só o GAS escreve nelas; as
-  tabelas do Access (`tblRotas`, `shtClientes`, `tblRoteiros`) não são tocadas.
+  criadas sozinhas na primeira sincronização. Só o GAS escreve nelas.
+- **PJ obrigatória:** toda parada ativa precisa de `pj_id` de uma PJ existente
+  no arquivo de clientes; sem ela a parada volta em `invalid`.
 - **Publicar sem trocar a URL:** siga "Atualização sem trocar a URL dos
   aplicativos" acima (Nova versão na implantação ativa). Os apps antigos
   continuam funcionando; só não compartilham o cadastro até serem atualizados.
@@ -389,39 +354,8 @@ curl -X POST "<URL>" -H "Content-Type: text/plain;charset=utf-8" \
   -d '{"action":"cadastroSync","token":"<TOKEN>","since":0,"pontos":[],"roteiros":[]}'
 ```
 
-Esperado: `"ok":true`, `"apiVersion":16`, `"rev"` e as listas `pontos`/`roteiros`
+Esperado: `"ok":true`, `"rev"` e as listas `pontos`/`roteiros`
 (vazias numa planilha nova).
-
-## Snapshot de roteiros (API v15)
-
-Desde a versão 15, `GET <URL>` e `?action=roteiros` devolvem o contrato
-`roteiros/v1`, pensado para o `desktop/logistics` (plano em
-`docs/superpowers/plans/2026-09-15-gas-contrato-logistica-roteiros.md`):
-
-```json
-{"ok":true,"apiVersion":16,"contract":"roteiros/v1","modifiedTime":"...",
- "counts":{"clientes":0,"roteiros":0,"pontos":0},"skipped":0,
- "skippedDetalhe":{"semCliente":0,"semRoteiro":0,"idUnicoConflitante":0},"conflitosIdUnico":[],
- "clientes":[{"idUnico":"...","uuid":null,"cliente":"...","logradouro":"...","numero":"...",
-              "cep":"...","complemento":"...","telefone1":"...","telefone2":"..."}],
- "roteiros":[{"roteiro":"SAT01","pontos":[{"idRota":"3","idUnico":"...","ordem":1,"inativo":0}]}]}
-```
-
-- Lê só as abas do Access (`tblRotas`, `shtClientes`, `tblRoteiros`). **Não
-  inclui o cadastro editado no app** (`CadastroPontos`/`CadastroRoteiros`):
-  pontos `APP-n`, edições, exclusões e roteiros renomeados no app não aparecem.
-- `logradouro` vem da coluna `logradouro` de `shtClientes`, se existir; sem
-  ela, sai vazio.
-- Pontos descartados entram em `skipped`, detalhados em `skippedDetalhe`:
-  `semCliente` (idPJ sem cliente, sem nome ou sem `idUnico2`), `semRoteiro`
-  (`idRoteiro` que não existe em `tblRoteiros`) e `idUnicoConflitante`.
-- **`conflitosIdUnico`**: `idUnico2` usado por dois ou mais `idPJ` com dados
-  diferentes. Os pontos desses clientes ficam de fora do snapshot (em vez de
-  mostrarem os dados do cliente errado) até o `idUnico2` ser corrigido no
-  Access. Cópias idênticas do mesmo cliente não contam como conflito.
-- O tipo de resíduo não faz parte do contrato.
-- Mudança incompatível com a API 14: quem lia `rows`/`count` precisa migrar.
-  O app não usa este endereço (usa `roteirosCsv`).
 
 ## Cópia de teste
 

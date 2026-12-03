@@ -11,7 +11,8 @@ function loadAdmin(overrides = {}) {
   const db = {
     db: { exec: () => [] },
     getUnsyncedColetas: () => [],
-    getPendingRoteiroChangesCount: () => 0,
+    getCadastroPendenteCount: () => 0,
+    listarOperacoesCadastroPendentes: () => [],
     downloadDatabase() {},
     ...overrides.db
   };
@@ -43,10 +44,9 @@ function loadAdmin(overrides = {}) {
     setGasUrl() {},
     getGasRouteToken: () => 'token',
     setGasRouteToken() {},
-    getGasStatus: async () => ({ ok: true, apiVersion: 12, routeChangesConfigured: true }),
-    syncPendingRoteiroChanges: async () => ({ ok: true, count: 0 }),
-    syncCadastro: async () => ({ ok: true, enviados: 0, recebidos: 0, csv: { checked: true, updated: false } }),
-    REQUIRED_GAS_API_VERSION: 12,
+    getGasStatus: async () => ({ ok: true, apiVersion: 18, routeChangesConfigured: true }),
+    syncCadastro: async () => ({ ok: true, enviados: 0, recebidos: 0 }),
+    REQUIRED_GAS_API_VERSION: 18,
     getApelido: () => '',
     setApelido() {},
     ...overrides
@@ -62,94 +62,82 @@ function loadAdmin(overrides = {}) {
 
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 
-test('GAS avanca e leitura demorada continua ate aplicar o resultado', async () => {
-  let finishNetworkRead;
+test('status do GAS chega e sincronizacao demorada continua ate aplicar o resultado', async () => {
+  let finishSync;
   const admin = loadAdmin({
-    syncCadastro: (_db, options) => {
-      assert.equal(options.importarCsv, true);
-      return new Promise(resolve => { finishNetworkRead = resolve; });
+    syncCadastro: (_db, ...resto) => {
+      assert.equal(resto.length, 0, 'o cadastro é sincronizado sem opções de importação');
+      return new Promise(resolve => { finishSync = resolve; });
     }
   });
 
-  const update = admin.context.window.checkDriveUpdate();
+  const update = admin.context.window.verificarSincronizacao();
   await nextTurn();
 
-  assert.match(admin.elements.get('gasVersionStatus').textContent, /compatível/i);
-  assert.match(admin.elements.get('routeChangesStatus').textContent, /fila local sincronizada/i);
+  assert.match(admin.elements.get('gasVersionStatus').textContent, /v18: compatível/i);
+  assert.match(admin.elements.get('tokenStatus').textContent, /Token do cadastro: configurado/i);
 
   const delayNotice = admin.timers.find(timer => !timer.cleared);
-  assert.ok(delayNotice, 'a leitura do CSV no Drive deve ter um aviso de demora');
+  assert.ok(delayNotice, 'a sincronização deve ter um aviso de demora');
   assert.equal(delayNotice.delay, 10000);
   delayNotice.fn();
   assert.match(admin.elements.get('syncStatusText').textContent, /continua em segundo plano/i);
 
-  finishNetworkRead({ ok: true, csv: { checked: true, updated: true, roteiros: 3, clientes: 5, pulados: 0 } });
+  finishSync({ ok: true, recebidos: 7 });
   await update;
-  assert.match(admin.elements.get('syncStatusText').textContent, /Atualizado agora: 3 roteiros, 5 pontos/i);
+  assert.match(admin.elements.get('syncStatusText').textContent, /7 registro\(s\) recebido\(s\)/i);
 });
 
 test('falhas inesperadas viram erro visivel em vez de manter verificando', async () => {
   const admin = loadAdmin({
     getGasStatus: async () => { throw new Error('status indisponível'); },
-    syncCadastro: async () => { throw new Error('Drive indisponível'); },
-    syncPendingRoteiroChanges: async () => { throw new Error('fila indisponível'); }
+    syncCadastro: async () => { throw new Error('cadastro indisponível'); }
   });
 
-  await admin.context.window.checkDriveUpdate();
+  await admin.context.window.verificarSincronizacao();
 
   assert.match(admin.elements.get('gasVersionStatus').textContent, /status indisponível/i);
-  assert.match(admin.elements.get('routeChangesStatus').textContent, /fila indisponível/i);
-  assert.match(admin.elements.get('syncStatusText').textContent, /Drive indisponível/i);
+  assert.match(admin.elements.get('tokenStatus').textContent, /GAS indisponível/i);
+  assert.match(admin.elements.get('syncStatusText').textContent, /cadastro indisponível/i);
 });
 
-test('fila informa seu resultado mesmo enquanto status GAS continua pendente', async () => {
-  let finishGasStatus;
-  const admin = loadAdmin({
-    getGasStatus: () => new Promise(resolve => { finishGasStatus = resolve; })
-  });
+test('aponta GAS antigo e token ausente no GAS ou no app', async () => {
+  let admin = loadAdmin({ getGasStatus: async () => ({ ok: true, apiVersion: 17, routeChangesConfigured: false }) });
+  await admin.context.window.verificarSincronizacao();
+  assert.match(admin.elements.get('gasVersionStatus').textContent, /v17: atualização v18 necessária/i);
+  assert.match(admin.elements.get('tokenStatus').textContent, /ROUTE_CHANGES_TOKEN não configurado no GAS/);
 
-  const update = admin.context.window.checkDriveUpdate();
-  await nextTurn();
-
-  assert.match(admin.elements.get('routeChangesStatus').textContent, /fila local sincronizada/i);
-  assert.match(admin.elements.get('gasVersionStatus').textContent, /verificando/i);
-
-  finishGasStatus({ ok: true, apiVersion: 12, routeChangesConfigured: true });
-  await update;
+  admin = loadAdmin({ getGasRouteToken: () => '' });
+  await admin.context.window.verificarSincronizacao();
+  assert.match(admin.elements.get('tokenStatus').textContent, /informe o token neste app/);
 });
 
 test('verificacao antiga conclui sem sobrescrever os indicadores da mais nova', async () => {
-  let finishOldGas, finishOldRoute, finishOldNetwork;
-  let gasCalls = 0, routeCalls = 0, networkCalls = 0;
+  let finishOldGas, finishOldSync;
+  let gasCalls = 0, syncCalls = 0;
   const admin = loadAdmin({
     getGasStatus: () => ++gasCalls === 1
       ? new Promise(resolve => { finishOldGas = resolve; })
-      : Promise.resolve({ ok: true, apiVersion: 12, routeChangesConfigured: true }),
-    syncPendingRoteiroChanges: () => ++routeCalls === 1
-      ? new Promise(resolve => { finishOldRoute = resolve; })
-      : Promise.resolve({ ok: true, count: 0 }),
-    syncCadastro: () => ++networkCalls === 1
-      ? new Promise(resolve => { finishOldNetwork = resolve; })
-      : Promise.resolve({ ok: true, csv: { checked: true, updated: true, roteiros: 2, clientes: 4, pulados: 0 } })
+      : Promise.resolve({ ok: true, apiVersion: 18, routeChangesConfigured: true }),
+    syncCadastro: () => ++syncCalls === 1
+      ? new Promise(resolve => { finishOldSync = resolve; })
+      : Promise.resolve({ ok: true, recebidos: 0 })
   });
 
-  const oldUpdate = admin.context.window.checkDriveUpdate();
+  const oldUpdate = admin.context.window.verificarSincronizacao();
   await nextTurn();
-  const currentUpdate = admin.context.window.checkDriveUpdate();
-  await currentUpdate;
+  await admin.context.window.verificarSincronizacao();
 
-  assert.match(admin.elements.get('gasVersionStatus').textContent, /v12: compatível/i);
-  assert.match(admin.elements.get('routeChangesStatus').textContent, /fila local sincronizada/i);
-  assert.match(admin.elements.get('syncStatusText').textContent, /Atualizado agora: 2 roteiros, 4 pontos/i);
+  assert.match(admin.elements.get('gasVersionStatus').textContent, /v18: compatível/i);
+  assert.match(admin.elements.get('syncStatusText').textContent, /Cadastro compartilhado em dia/i);
 
   const oldDelayNotice = admin.timers.find(timer => !timer.cleared);
   oldDelayNotice.fn();
   finishOldGas({ ok: true, apiVersion: 9, routeChangesConfigured: false });
-  finishOldRoute({ ok: false, error: 'fila antiga' });
-  finishOldNetwork({ checked: true, updated: false, error: 'rede antiga' });
+  finishOldSync({ ok: false, error: 'rede antiga' });
   await oldUpdate;
 
-  assert.match(admin.elements.get('gasVersionStatus').textContent, /v12: compatível/i);
-  assert.match(admin.elements.get('routeChangesStatus').textContent, /fila local sincronizada/i);
-  assert.match(admin.elements.get('syncStatusText').textContent, /Atualizado agora: 2 roteiros, 4 pontos/i);
+  assert.match(admin.elements.get('gasVersionStatus').textContent, /v18: compatível/i);
+  assert.match(admin.elements.get('tokenStatus').textContent, /configurado/i);
+  assert.match(admin.elements.get('syncStatusText').textContent, /Cadastro compartilhado em dia/i);
 });
