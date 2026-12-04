@@ -7,6 +7,12 @@ const camposPessoa = [
     ['telefone1', 'Telefone 1'], ['telefone2', 'Telefone 2'], ['unidades', 'Unidades']
 ];
 const tipos = { pj: 'Pessoa jurídica', pf: 'Pessoa física', vinculo: 'Vínculo' };
+const opcoesTipoPessoa = {
+    pj: ['Condomínio Residencial', 'Condomínio Comercial', 'Pessoa Física', 'Comercial Individual',
+        'Escola', 'Hospital', 'Hospedagem'],
+    pf: ['Morador', 'Síndico', 'Subsíndico', 'Zelador', 'Administrator', 'Gerente',
+        'Proprietário', 'Ponto', 'Outro']
+};
 const pagina = 50;
 
 const normalizar = valor => String(valor ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().toLocaleLowerCase('pt-BR');
@@ -89,6 +95,16 @@ function botao(texto, acao, className = 'btn btn-outline btn-sm') {
     button.type = 'button';
     button.addEventListener('click', acao);
     return button;
+}
+
+function definirTipoPessoa(campo, valor, tipoCadastro) {
+    campo.replaceChildren(new Option('Selecione', ''), ...opcoesTipoPessoa[tipoCadastro].map(opcao => new Option(opcao, opcao)));
+    const atual = String(valor ?? '');
+    if (atual && ![...campo.options].some(opcao => opcao.value === atual)) {
+        campo.add(new Option(atual, atual));
+    }
+    campo.value = atual;
+    campo.dataset.valorInicial = atual;
 }
 
 function abrirCadastro() {
@@ -211,6 +227,10 @@ function abrirCadastro() {
         elemento('telefoneAlternativoLabel').textContent = pj ? 'Telefone da PJ (alternativo)' : 'Telefone 2';
         for (const [campo] of camposPessoa) {
             const input = form.elements.namedItem(campo);
+            if (campo === 'tipo') {
+                definirTipoPessoa(input, pessoa[campo], tipo.value);
+                continue;
+            }
             input.defaultValue = input.value = pessoa[campo] ?? '';
         }
         renderPessoas();
@@ -290,7 +310,9 @@ function abrirCadastro() {
     function confirmarTroca() {
         if (elemento('editorPessoa').hidden) return true;
         const campos = [...form.querySelectorAll('input'), ...elemento('vinculosLista').querySelectorAll('input')];
-        const rascunho = campos.some(input => input.value !== input.defaultValue) || papel.value || escolhaVinculo.value;
+        const tipoCampo = form.elements.namedItem('tipo');
+        const rascunho = campos.some(input => input.value !== input.defaultValue) ||
+            tipoCampo.value !== tipoCampo.dataset.valorInicial || papel.value || escolhaVinculo.value;
         return !rascunho || confirm('Descartar as alterações ainda não salvas neste formulário?');
     }
 
