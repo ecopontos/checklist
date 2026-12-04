@@ -566,7 +566,7 @@ class AppDatabase {
             if (!this._tableColumns(table).includes('rev')) this.db.run(`ALTER TABLE ${table} ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`);
         }
         for (const table of ['cadastro_pj', 'cadastro_pf']) {
-            for (const column of ['logradouro', 'numero', 'complemento', 'cep']) {
+            for (const column of ['logradouro', 'bairro', 'numero', 'complemento', 'cep']) {
                 if (!this._tableColumns(table).includes(column)) this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
             }
         }
@@ -735,9 +735,9 @@ class AppDatabase {
         const agora = new Date().toISOString();
         const id = String(dados.id || newUuid());
         const fields = tipo === 'pj'
-            ? ['id','id_pj_origem','id_unico2','nome','tipo','endereco','logradouro','numero','complemento','cep','telefone1','telefone2','unidades','ativo','criado_em','atualizado_em']
+            ? ['id','id_pj_origem','id_unico2','nome','tipo','endereco','logradouro','bairro','numero','complemento','cep','telefone1','telefone2','unidades','ativo','criado_em','atualizado_em']
             : tipo === 'pf'
-                ? ['id','id_pf_origem','nome','tipo','endereco','logradouro','numero','complemento','cep','telefone1','telefone2','ativo','criado_em','atualizado_em']
+                ? ['id','id_pf_origem','nome','tipo','endereco','logradouro','bairro','numero','complemento','cep','telefone1','telefone2','ativo','criado_em','atualizado_em']
                 : ['id','id_contato_origem','pj_id','pf_id','tipo_contato','ativo','criado_em','atualizado_em'];
         const existing = this._queryRows(`SELECT * FROM ${table} WHERE id = ?`, [id])[0] || {};
         if (dados.ativo === false && existing.ativo) {

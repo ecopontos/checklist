@@ -34,6 +34,16 @@ test('Clientes carrega os padrões e a configuração local antes do módulo', (
   assert.match(html('clientes.html'), /<script src="config\.js"><\/script>[\s\S]*?<script src="config\.local\.js"><\/script>[\s\S]*?<script type="module" src="clientes\.js"><\/script>/);
 });
 
+test('endereços preenchidos pelo ViaCEP ficam bloqueados para edição manual', () => {
+  const conteudo = html('clientes.html');
+  assert.match(conteudo, /<label class="span-4">Logradouro <input name="logradouro" readonly/);
+  assert.match(conteudo, /<label class="span-2">Bairro <input name="bairro" readonly/);
+  assert.match(conteudo, /<input name="cep" inputmode="numeric"/, 'CEP continua editavel');
+  assert.match(conteudo, /<small id="cepStatus" class="span-6" role="status">/);
+  assert.match(html('clientes.js'), /viacep\.com\.br\/ws\//);
+  assert.match(html('clientes.js'), /\['bairro', 'Bairro'\]/);
+});
+
 test('todas as paginas com menu listam os mesmos itens, na mesma ordem', () => {
   const itens = pagina => [...html(pagina).match(/<nav class="page-nav">([\s\S]*?)<\/nav>/)[1]
     .matchAll(/<(?:a href="([^"]+)"[^>]*|span class="active"[^>]*)>([^<]+)</g)]

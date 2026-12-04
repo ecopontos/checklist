@@ -87,6 +87,9 @@
         select option { background: var(--surface); color: var(--text); }
         input:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
         input::placeholder { color: var(--text-dim); opacity: 0.7; }
+        input[readonly] { background: color-mix(in srgb, var(--field) 60%, var(--surface)); color: var(--text-dim); cursor: default; }
+        input[readonly]:focus { border-color: var(--card-border); box-shadow: none; }
+        #cepStatus { color: var(--text-dim); font-size: 0.75rem; align-self: center; min-height: 1em; }
 
         /* Layout */
         .workspace { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 20px; align-items: start; }
@@ -298,10 +301,12 @@
                         <legend>Endereço</legend>
                         <div class="fields">
                             <label class="span-6">Endereço (texto livre) <input name="endereco" autocomplete="off"></label>
-                            <label class="span-4">Logradouro <input name="logradouro" autocomplete="off"></label>
+                            <label class="span-4">Logradouro <input name="logradouro" readonly autocomplete="off"></label>
+                            <label class="span-2">Bairro <input name="bairro" readonly autocomplete="off"></label>
                             <label class="span-2">Número <input name="numero" inputmode="numeric" autocomplete="off"></label>
-                            <label class="span-4">Complemento <input name="complemento" autocomplete="off"></label>
+                            <label class="span-2">Complemento <input name="complemento" autocomplete="off"></label>
                             <label class="span-2">CEP <input name="cep" inputmode="numeric" autocomplete="off"></label>
+                            <small id="cepStatus" class="span-6" role="status"></small>
                         </div>
                     </fieldset>
                     <fieldset>

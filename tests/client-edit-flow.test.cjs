@@ -74,6 +74,12 @@ async function loadModule(context, filename) {
   assert.strictEqual(ui.buscarPessoas(db, 'pj', '483255')[0].id, pjA.id);
   ui.salvarPessoa(db, 'pf', pf.id, {nome: ' João da Silva ', telefone1: ' 48999990000 '});
   assert.strictEqual(db.listarEntidadesCadastro('pf')[0].telefone1, '48999990000');
+  // bairro é persistido junto (preenchido pelo ViaCEP, campo readonly no form).
+  ui.salvarPessoa(db, 'pj', pjA.id, {nome: 'Mercado', logradouro: 'Rua das Flores', bairro: 'Centro', cep: '88000000'});
+  const mercado = db.listarEntidadesCadastro('pj').find(p => p.id === pjA.id);
+  assert.strictEqual(mercado.bairro, 'Centro');
+  assert.strictEqual(mercado.logradouro, 'Rua das Flores');
+  assert.strictEqual(ui.buscarPessoas(db, 'pj', 'centro')[0].id, pjA.id);
   assert.strictEqual(ui.vinculosDaPessoa(db, 'pf', pf.id).length, 2);
   assert.throws(() => db.retirarEntidadeCadastro('pf', pf.id), error =>
     error.dependencias.length === 2 && error.dependencias.every(dep => dep.tipo === 'vinculo'));

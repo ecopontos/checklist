@@ -3,7 +3,7 @@ import { syncClientes } from './google-sync.js';
 
 const camposPessoa = [
     ['nome', 'Nome'], ['tipo', 'Tipo'], ['endereco', 'Endereço'], ['logradouro', 'Logradouro'],
-    ['numero', 'Número'], ['complemento', 'Complemento'], ['cep', 'CEP'],
+    ['bairro', 'Bairro'], ['numero', 'Número'], ['complemento', 'Complemento'], ['cep', 'CEP'],
     ['telefone1', 'Telefone 1'], ['telefone2', 'Telefone 2'], ['unidades', 'Unidades']
 ];
 const tipos = { pj: 'Pessoa jurídica', pf: 'Pessoa física', vinculo: 'Vínculo' };
@@ -16,6 +16,7 @@ const opcoesTipoPessoa = {
 const pagina = 50;
 
 const normalizar = valor => String(valor ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().toLocaleLowerCase('pt-BR');
+const normalizarCep = valor => String(valor ?? '').replace(/\D/g, '');
 
 export function buscarPessoas(banco, tipo, busca) {
     const termos = normalizar(busca).split(/\s+/).filter(Boolean);
@@ -123,6 +124,7 @@ function abrirCadastro() {
     let sincronizando = false;
     let sincronizarNovamente = false;
     let tipoEditor = tipo.value;
+    let cepConsulta = '';
 
     function renderPessoas() {
         const encontrados = buscarPessoas(db, tipo.value, busca.value);
@@ -233,6 +235,8 @@ function abrirCadastro() {
             }
             input.defaultValue = input.value = pessoa[campo] ?? '';
         }
+        cepConsulta = normalizarCep(pessoa.cep);
+        elemento('cepStatus').textContent = '';
         renderPessoas();
         renderVinculos();
         if (window.matchMedia?.('(max-width: 900px)').matches) {
@@ -403,6 +407,41 @@ function abrirCadastro() {
             verificarRevisao();
             abrirPessoa(salvarPessoa(db, tipo.value, id, Object.fromEntries(new FormData(form))), { preservarVinculos: true });
         });
+    });
+
+    // Busca automática de endereço pelo ViaCEP quando o usuário edita o CEP.
+    // Logradouro e bairro são readonly: só o ViaCEP os preenche. Consulta só
+    // acontece se o CEP mudou desde a abertura do registro (nunca sobrescreve
+    // o que já está salvo ao apenas abrir). Falha de rede/CEP inválido não
+    // bloqueia o formulário: só informa no status.
+    const cepInput = form.elements.namedItem('cep');
+    const cepStatus = elemento('cepStatus');
+    async function buscarCep() {
+        const cep = normalizarCep(cepInput.value);
+        cepStatus.textContent = '';
+        if (cep.length !== 8) return;
+        if (cep === cepConsulta) return;
+        cepStatus.textContent = 'Consultando CEP…';
+        try {
+            const resp = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const data = await resp.json();
+            if (data.erro) {
+                cepStatus.textContent = 'CEP não encontrado.';
+                return;
+            }
+            form.elements.namedItem('logradouro').value = data.logradouro || '';
+            form.elements.namedItem('bairro').value = data.bairro || '';
+            cepConsulta = cep;
+            const partes = [data.logradouro, data.bairro, data.localidade, data.uf].filter(Boolean);
+            cepStatus.textContent = partes.length ? `✓ ${partes.join(', ')}` : 'CEP válido.';
+        } catch {
+            cepStatus.textContent = 'Sem conexão com o ViaCEP — preencha o endereço no campo de texto livre.';
+        }
+    }
+    cepInput.addEventListener('blur', () => void buscarCep());
+    cepInput.addEventListener('keydown', event => {
+        if (event.key === 'Enter') { event.preventDefault(); void buscarCep(); }
     });
     buscaVinculo.addEventListener('input', renderOpcoesVinculo);
     elemento('vinculoForm').addEventListener('submit', event => {

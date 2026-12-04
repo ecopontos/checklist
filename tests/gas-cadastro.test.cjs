@@ -219,6 +219,21 @@ test('clientes exigem token e confirmam reenvio sem incrementar revisao', () => 
 });
 
 
+test('bairro enviado pelo app é preservado no arquivo de clientes', () => {
+  const h = harness();
+  const sync = operacoes => JSON.parse(h.context.clientesSync_({token:h.token,operacoes}).value);
+  const op = {opId:'op-bairro',tipo:'pj',id:'empresa',revBase:0,
+    dados:{id:'empresa',nome:'Empresa',ativo:1,logradouro:'Rua das Flores',bairro:'Centro',cep:'88000000'}};
+  const r = sync([op]);
+  assert.equal(r.ok,true);
+  assert.equal(r.pjs[0].logradouro,'Rua das Flores');
+  assert.equal(r.pjs[0].bairro,'Centro');
+  // Outro aparelho consultando o arquivo recebe o bairro.
+  const outro = JSON.parse(h.context.clientesSync_({token:h.token,operacoes:[]}).value);
+  assert.equal(outro.pjs.find(p => p.id === 'empresa').bairro,'Centro');
+});
+
+
 test('clientes mantém operações independentes e falha de leitura não sobrescreve o Drive', () => {
   const h = harness();
   const call = ops => JSON.parse(h.context.clientesSync_({token:h.token,operacoes:ops}).value);

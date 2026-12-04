@@ -2880,7 +2880,7 @@ function clientesSync_(body) {
                 }
                 var r = {};
                 var campos = op.tipo === 'vinculo' ? ['id','id_contato_origem','pj_id','pf_id','tipo_contato'] :
-                    ['id','nome','tipo','endereco','logradouro','numero','complemento','cep','telefone1','telefone2']
+                    ['id','nome','tipo','endereco','logradouro','bairro','numero','complemento','cep','telefone1','telefone2']
                         .concat(op.tipo === 'pj' ? ['id_pj_origem','id_unico2','unidades'] : ['id_pf_origem']);
                 campos.concat(['criado_em','atualizado_em']).forEach(function(campo) {
                     var valor = op.dados[campo];
