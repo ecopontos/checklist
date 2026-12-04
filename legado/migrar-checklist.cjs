@@ -1,7 +1,7 @@
 // Pipeline da migração Access → cadastro novo, escopo CHECKLIST.
 //
 // Junta, numa chamada só, o que foi feito à mão no piloto:
-//   1. filtra o escopo (só roteiros de checklist VN/SOBI/SAT/SV; clientes todos mantidos);
+//   1. filtra os roteiros do checklist, incluindo os dois ESCOLA-ORGANICO;
 //   2. gera o mapa de UUID legado (idPJ/idPF → idUnico2 da planilha);
 //   3. concilia uma base (só mapa) e gera as decisões por política fixa;
 //   4. concilia o lote final, que deve sair apto:true.
@@ -21,7 +21,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { conciliar, destinoForaDoGit } = require('./conciliar-cadastro.cjs');
 
-const CHECKLIST = /^(VN|SOBI|SAT|SV)/i;
+const CHECKLIST = /^(?:VN|SOBI|SAT|SV|ESCOLA-ORGANICO-[12]$)/i;
 const texto = v => String(v ?? '').trim();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

@@ -109,7 +109,7 @@ Se a carga de ensaio for interrompida, execute de novo com a mesma planilha, os 
 
 ## Escopo do checklist e pipeline empacotada
 
-Só os roteiros do app de checklist entram: nomes que começam com **VN, SOBI, SAT ou SV** (sem distinção de caixa; "SatEpan" conta como SAT). Os demais (RC*, RK*, RL*, RM*, RN*, RECICLE, ESCOLA-ORGANICO, Reparceiros, etc.) são de outras operações e ficam de fora. **Todos os clientes (PJ/PF/vínculos) são preservados no cadastro** para uso futuro, mesmo os sem ponto ativo. Pontos com **Ordem 0 ou em branco** eram a aba "para fora" do Access (cliente ligado ao roteiro, mas fora da ordem de coleta); no modelo novo não há meio-termo, então eles **saem do roteiro** (o cliente permanece no cadastro).
+A migração inclui os roteiros com prefixo **VN, SOBI, SAT ou SV** e os dois roteiros **ESCOLA-ORGANICO-1** e **ESCOLA-ORGANICO-2**. A comparação ignora maiúsculas e minúsculas, por isso também inclui SatEpan. **Todos os clientes (PJ/PF/vínculos) são preservados no cadastro**, inclusive os que não têm ponto ativo. Pontos com **Ordem 0 ou em branco** ficam fora da coleta e o cliente permanece no cadastro.
 
 O `legado/migrar-checklist.cjs` empacota a pipeline inteira (filtro de escopo, mapa de UUID `idPJ`/`idPF`→`idUnico2`, conciliação-base, decisões por política e remoção dos "para fora") e grava um lote `apto:true`:
 

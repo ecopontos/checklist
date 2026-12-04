@@ -12,7 +12,7 @@ const cabecalhos = {
     roteiros: ['idRoteiro', 'Roteiro']
 };
 
-test('filtrarChecklist mantém só VN/SOBI/SAT/SV e preserva todos os clientes', () => {
+test('filtrarChecklist mantém os roteiros do checklist e preserva todos os clientes', () => {
     const access = {
         roteiros: [{ idRoteiro: 1, Roteiro: 'SAT01' }, { idRoteiro: 2, Roteiro: 'RC01' }],
         pjs: [{ idPJ: 1, Cliente: 'A' }, { idPJ: 2, Cliente: 'B' }], pfs: [{ idPF: 5, Nome: 'C' }], vinculos: [{ idContato: 9 }],
@@ -26,6 +26,27 @@ test('filtrarChecklist mantém só VN/SOBI/SAT/SV e preserva todos os clientes',
     assert.equal(a.pfs.length, 1, 'clientes PF preservados');
     assert.deepEqual(o.pontos.map(p => p.id_rota), ['X']);
     assert.deepEqual(o.roteiros.map(r => r.chave), ['SAT01']);
+});
+
+test('inclui os dois ESCOLA-ORGANICO nas fontes da migração', () => {
+    const nomes = ['ESCOLA-ORGANICO-1', 'ESCOLA-ORGANICO-2', 'ESCOLA-ORGANICO-10'];
+    const roteiros = nomes.map((Roteiro, idRoteiro) => ({ idRoteiro, Roteiro }));
+    const pontos = roteiros.map(({ idRoteiro }) => ({ idRoteiro, idRota: idRoteiro + 100 }));
+    const legado = { roteiros, pontos };
+    const operacional = {
+        legado,
+        roteiros: nomes.map(chave => ({ chave })),
+        pontos: nomes.map(roteiro => ({ roteiro })),
+        novidades: nomes.map(roteiro_chave => ({ roteiro_chave }))
+    };
+    const resultado = filtrarChecklist(legado, operacional);
+    for (const fonte of [resultado.access, resultado.operacional.legado]) {
+        assert.deepEqual(fonte.roteiros, roteiros.slice(0, 2));
+        assert.deepEqual(fonte.pontos, pontos.slice(0, 2));
+    }
+    for (const grupo of ['roteiros', 'pontos', 'novidades']) {
+        assert.deepEqual(resultado.operacional[grupo], operacional[grupo].slice(0, 2));
+    }
 });
 
 test('gerarMapaUuid casa idPJ/idPF com idUnico2 e pula duplicatas', () => {

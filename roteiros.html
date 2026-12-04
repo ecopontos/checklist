@@ -301,7 +301,7 @@
 
         <div class="toolbar">
             <select id="routeFilter">
-                <option value="">Todos os Roteiros</option>
+                <option value="">Selecione um roteiro</option>
             </select>
             <input type="text" id="searchClient" placeholder="Buscar cliente ou ID Rota...">
             <button class="btn btn-primary" id="btnOrganizeRoute" onclick="openOrganizer()" disabled>
@@ -329,7 +329,7 @@
                         <th>Ordem</th>
                         <th>ID Rota</th>
                         <th>Cliente</th>
-                        <th>Roteiro</th>
+                        <th>Endereço</th>
                         <th>Status</th>
                         <th>Ações</th>
                     </tr>
@@ -616,9 +616,9 @@
             const formAtual = formSelect.value;
 
             const options = roteiros.map(r => `<option value="${r.id}">${esc(r.nome)}</option>`).join('');
-            filter.innerHTML = '<option value="">Todos os Roteiros</option>' + options;
+            filter.innerHTML = '<option value="">Selecione um roteiro</option>' + options;
             formSelect.innerHTML = options;
-            // Recriar as opções não pode jogar o filtro de volta para "Todos".
+            // Preserva a seleção quando as opções são atualizadas.
             if (roteiros.some(r => String(r.id) === filtroAtual)) filter.value = filtroAtual;
             if (roteiros.some(r => String(r.id) === formAtual)) formSelect.value = formAtual;
         }
@@ -627,8 +627,11 @@
             const filterVal = document.getElementById('routeFilter').value;
             const searchVal = document.getElementById('searchClient').value.toLowerCase();
             document.getElementById('btnOrganizeRoute').disabled = !filterVal;
+            const body = document.getElementById('clientsBody');
+            body.innerHTML = '';
+            if (!filterVal) return;
             
-            let query = `SELECT c.id_rota, c.ordem, c.ativo, COALESCE(p.nome, c.cliente) AS cliente, r.nome AS roteiro_nome
+            let query = `SELECT c.id_rota, c.ordem, c.ativo, COALESCE(p.nome, c.cliente) AS cliente
                 FROM clientes c JOIN roteiros r ON c.roteiro_id = r.id
                 LEFT JOIN cadastro_pj p ON p.id = c.pj_id WHERE 1=1`;
             const params = [];
@@ -645,21 +648,22 @@
             query += " ORDER BY r.nome, CAST(REPLACE(TRIM(c.ordem), ',', '.') AS REAL), c.id_rota COLLATE NOCASE";
 
             const res = db.db.exec(query, params);
-            const body = document.getElementById('clientsBody');
-            body.innerHTML = '';
+            const pontos = new Map(db.getClientesByRoteiro(filterVal).map(ponto => [String(ponto.id_rota), ponto]));
 
             if (res.length) {
                 const cols = res[0].columns;
                 res[0].values.forEach(v => {
                     const row = {};
                     cols.forEach((c, i) => row[c] = v[i]);
+                    const ponto = pontos.get(String(row.id_rota)) || {};
+                    const endereco = [ponto.logradouro, ponto.numero, ponto.complemento, ponto.cep].filter(Boolean).join(', ');
                     
                     const tr = document.createElement('tr');
                     tr.innerHTML = `
                         <td>${esc(row.ordem)}</td>
                         <td style="font-family: 'JetBrains Mono'" title="${esc(row.id_rota)}">${esc(abreviarIdRota(row.id_rota))}</td>
                         <td style="font-weight: 600">${esc(row.cliente)}</td>
-                        <td>${esc(row.roteiro_nome)}</td>
+                        <td>${esc(endereco)}</td>
                         <td><span class="badge ${row.ativo ? 'badge-active' : 'badge-inactive'}">${row.ativo ? 'Ativo' : 'Inativo'}</span></td>
                         <td class="actions-cell">
                             <button class="btn-icon" aria-label="Editar" data-acao="editar" data-id-rota="${esc(row.id_rota)}">✏️</button>

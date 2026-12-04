@@ -10,7 +10,7 @@ test('roteiros.html: tabela de clientes escapa dados antes do innerHTML', () => 
   const html = fs.readFileSync('roteiros.html', 'utf8');
   assert.doesNotMatch(html, /\$\{row\.cliente\}[^<]*<|>[\s\n]*\$\{row\.cliente\}/, 'row.cliente não pode entrar cru');
   assert.match(html, /esc\(row\.cliente\)/);
-  assert.match(html, /esc\(row\.roteiro_nome\)/);
+  assert.match(html, /esc\(endereco\)/);
   assert.match(html, /esc\(row\.id_rota\)/);
 });
 
