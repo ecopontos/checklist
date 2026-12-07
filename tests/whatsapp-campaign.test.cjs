@@ -124,6 +124,21 @@ test('substitui todas as tags da mensagem sem diferenciar maiusculas', async () 
   );
 });
 
+test('traduz códigos do checklist na mensagem e preserva textos e códigos desconhecidos', async () => {
+  const { buildWhatsappMessage } = await loadCampaignModule();
+  const descriptions = ['Recipiente ausente', 'Recipiente em quantidade insuficiente',
+    'Recipiente quebrado', 'Recipiente preso em corrente', 'Recipiente trancado no depósito',
+    'Resíduo contaminado/misturado', 'Sacolas/Sacos presentes no recipiente', 'Outro'];
+  for (const [index, description] of descriptions.entries()) {
+    assert.equal(buildWhatsappMessage('{intercorrencia}', { intercorrencia: String(index + 1) }), description);
+  }
+  assert.equal(buildWhatsappMessage('{intercorrencia}', { intercorrencia: '1, 3; 6' }),
+    'Recipiente ausente, Recipiente quebrado, Resíduo contaminado/misturado');
+  for (const raw of ['9', '1, 9', 'Texto livre, com vírgula', '8 - tampa quebrada']) {
+    assert.equal(buildWhatsappMessage('{intercorrencia}', { intercorrencia: raw }), raw);
+  }
+});
+
 test('fila enriquece resíduo pelo cadastro antes de formar a mensagem', async () => {
   const { buildWhatsappQueue, buildWhatsappMessage } = await loadCampaignModule();
   const [item] = buildWhatsappQueue({ occurrences: [occurrenceA],

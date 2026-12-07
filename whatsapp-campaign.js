@@ -10,11 +10,24 @@ function formatCivilDate(date) {
     return match ? `${match[3]}/${match[2]}/${match[1]}` : '';
 }
 
+const ISSUE_DESCRIPTIONS = [
+    'Recipiente ausente', 'Recipiente em quantidade insuficiente', 'Recipiente quebrado',
+    'Recipiente preso em corrente', 'Recipiente trancado no depósito',
+    'Resíduo contaminado/misturado', 'Sacolas/Sacos presentes no recipiente', 'Outro'
+];
+
+function describeIssue(value) {
+    const raw = String(value ?? '');
+    const codes = raw.split(/[,;]/).map(code => code.trim());
+    if (!codes.every(code => /^[1-8]$/.test(code))) return raw;
+    return codes.map(code => ISSUE_DESCRIPTIONS[Number(code) - 1]).join(', ');
+}
+
 export function buildWhatsappMessage(template, occurrence) {
     const source = occurrence || {};
     const replacements = {
         nome: source.cliente || source.nome || 'estabelecimento',
-        intercorrencia: source.intercorrencia || '',
+        intercorrencia: describeIssue(source.intercorrencia),
         data: formatCivilDate(source.data || source.coletaData),
         residuo: source.residuo || source.tipoResiduo || ''
     };
