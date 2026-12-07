@@ -5,6 +5,13 @@ const fs = require('node:fs');
 const html = nome => fs.readFileSync(nome, 'utf8');
 const paginasComMenu = fs.readdirSync('.').filter(f => f.endsWith('.html') && html(f).includes('<nav class="page-nav">'));
 
+test('WhatsApp permanece acessível pelo endereço direto, sem atalhos nas páginas', () => {
+  assert.ok(fs.existsSync('whatsapp-sender.html'));
+  for (const pagina of fs.readdirSync('.').filter(f => f.endsWith('.html'))) {
+    assert.doesNotMatch(html(pagina), /href="whatsapp-sender\.html"/, pagina);
+  }
+});
+
 test('a pagina inicial tem um cartao para Roteiros e Clientes', () => {
   assert.match(html('index.html'), /<a href="roteiros\.html" class="card">[\s\S]*?Roteiros e Clientes/);
 });
@@ -52,7 +59,7 @@ test('todas as paginas com menu listam os mesmos itens, na mesma ordem', () => {
   assert.ok(referencia.includes('👥 Clientes') && referencia.includes('📈 Dashboard'), referencia.join(', '));
   for (const pagina of paginasComMenu) {
     assert.deepEqual(itens(pagina), referencia, `${pagina}: menu diferente do padrao`);
-    assert.equal((html(pagina).match(/<nav class="page-nav">[\s\S]*?<\/nav>/)[0].match(/class="active"/g) || []).length, 1, `${pagina}: deve marcar uma unica pagina ativa`);
+    assert.equal((html(pagina).match(/<nav class="page-nav">[\s\S]*?<\/nav>/)[0].match(/class="active"/g) || []).length, pagina === 'whatsapp-sender.html' ? 0 : 1, `${pagina}: página ativa incorreta`);
   }
 });
 
