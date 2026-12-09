@@ -264,6 +264,35 @@ export async function getIntercorrenciasRoteiro(roteiroNome) {
     );
 }
 
+export const ULTIMA_COLETA_PONTOS_MIN_GAS_API_VERSION = 18;
+const ULTIMA_COLETA_PONTOS_LOTE = 100;
+
+// Última coleta (data, quantidade, intercorrência e roteiro) de cada parada,
+// lida da aba Coletas compartilhada. Pede em lotes do limite aceito pelo GAS.
+export async function getUltimaColetaPontos(idRotas) {
+    const url = getGasUrl();
+    if (!url) return { ok: false, error: 'URL do GAS não configurada' };
+    const ids = [...new Set((idRotas || []).map(id => String(id ?? '').trim()).filter(Boolean))];
+    const data = [];
+    for (let i = 0; i < ids.length; i += ULTIMA_COLETA_PONTOS_LOTE) {
+        const lote = ids.slice(i, i + ULTIMA_COLETA_PONTOS_LOTE);
+        const result = await gasGetJsonWithRetry_(
+            `${url}?action=ultimaColetaPontos&idRotas=${encodeURIComponent(lote.join(','))}`
+        );
+        if (!result || result.ok !== true) {
+            return { ok: false, error: result?.error || 'Falha ao consultar a última coleta' };
+        }
+        if (!(Number(result.apiVersion) >= ULTIMA_COLETA_PONTOS_MIN_GAS_API_VERSION) || result.source !== 'ultimaColetaPontos') {
+            return { ok: false, error: 'Atualize o GAS para a API 18 para ver a última coleta.' };
+        }
+        if (!Array.isArray(result.data) || result.data.some(item => !item || !lote.includes(item.id_rota) || !item.data)) {
+            return { ok: false, error: 'Resposta inválida do GAS' };
+        }
+        data.push(...result.data);
+    }
+    return { ok: true, data };
+}
+
 export async function getIntercorrenciasAtuais(dias) {
     const url = getGasUrl();
     if (!url) return { ok: false, error: 'URL do GAS não configurada' };

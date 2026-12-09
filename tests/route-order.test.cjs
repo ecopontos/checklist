@@ -90,6 +90,7 @@ async function testOrganizerWithAppPoints(context, db, html, source) {
   context.document = {
     getElementById: id => elements.get(id), createElement: element, addEventListener() {}
   };
+  await loadModule(context, 'whatsapp-campaign.js');
   await loadModule(context, 'clientes.js');
   const page = new vm.SourceTextModule(source, { context });
   await page.link(specifier => moduleCache.get(specifier.replace(/^\.\//, '')));

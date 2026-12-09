@@ -178,6 +178,21 @@
         .vinculo-novo { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 12px; align-items: end; padding: 14px; border-radius: 12px; border: 1px dashed var(--card-border); }
         .vinculo-novo-titulo { grid-column: 1 / -1; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-dim); }
 
+        /* Roteiros e última coleta */
+        #roteirosPessoa { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--card-border); }
+        .roteiros-topo { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+        .roteiros-topo h3 { font-size: 1.05rem; font-weight: 600; }
+        #roteirosLista { list-style: none; display: grid; gap: 8px; }
+        #roteirosLista > li { padding: 10px 12px; border-radius: 10px; background: var(--field); border: 1px solid var(--card-border); }
+        #roteirosLista > li.vazio { background: transparent; border-style: dashed; }
+        #roteirosLista > li.inativa { opacity: 0.7; }
+        .roteiro-cabecalho { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+        .roteiro-detalhe { color: var(--text-dim); font-size: 0.85rem; overflow-wrap: anywhere; }
+        .roteiro-selo { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--card-border); color: var(--text-dim); }
+        .roteiro-coleta { margin-top: 4px; font-size: 0.9rem; }
+        .roteiro-coleta.com-intercorrencia { color: var(--warning); }
+        #roteirosStatus { display: block; margin-top: 8px; color: var(--text-dim); font-size: 0.82rem; }
+
         /* Conflitos */
         #conflitosClientes { margin-bottom: 20px; border-color: color-mix(in srgb, var(--warning) 50%, transparent); }
         #conflitosClientes .card-title { color: var(--warning); }
@@ -321,6 +336,14 @@
                         <button type="submit" class="btn btn-primary">Salvar</button>
                     </div>
                 </form>
+                <section id="roteirosPessoa" hidden>
+                    <div class="roteiros-topo">
+                        <h3>Roteiros e última coleta</h3>
+                        <button id="atualizarRoteiros" class="btn btn-outline btn-sm" type="button">⟳ Atualizar</button>
+                    </div>
+                    <ul id="roteirosLista"></ul>
+                    <small id="roteirosStatus" role="status"></small>
+                </section>
                 <section id="vinculosPessoa" hidden>
                     <h3 id="vinculosTitulo"></h3>
                     <ul id="vinculosLista"></ul>
