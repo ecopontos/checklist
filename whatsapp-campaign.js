@@ -16,7 +16,7 @@ const ISSUE_DESCRIPTIONS = [
     'Resíduo contaminado/misturado', 'Sacolas/Sacos presentes no recipiente', 'Outro'
 ];
 
-function describeIssue(value) {
+export function describeIssue(value) {
     const raw = String(value ?? '');
     const codes = raw.split(/[,;]/).map(code => code.trim());
     if (!codes.every(code => /^[1-8]$/.test(code))) return raw;

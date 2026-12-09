@@ -1,5 +1,22 @@
 # Deploy do Web App (Code.gs)
 
+## Roteiros e última coleta no perfil do cliente — app 1.8.11 / API 18
+
+Nova ação GET `ultimaColetaPontos&idRotas=ID1,ID2,…` (até 100 paradas por
+consulta). Para cada parada pedida, devolve a coleta mais recente da aba
+`Coletas`, em qualquer roteiro, com `data`, `quantidade`, `intercorrencia` e
+`roteiro`. Coletas com quantidade 0 não são descartadas, porque é nelas que
+costumam estar as intercorrências. Paradas sem coleta ficam fora da resposta. A
+leitura segue o padrão das outras consultas de coleta: primeiro as linhas
+recentes e, só se faltar alguma parada, o restante da aba, com cache pela última
+linha. As demais ações não mudam.
+
+Teste após o deploy:
+`?action=ultimaColetaPontos&idRotas=<um ID Rota conhecido>` deve responder
+`{"ok":true,"apiVersion":18,"source":"ultimaColetaPontos","data":[…]}`.
+Sem a API 18, o perfil do cliente continua mostrando os roteiros e as coletas
+registradas no próprio aparelho, com o aviso de que a planilha está indisponível.
+
 ## Novas inclusões — app 1.8.0 / API 17
 
 Esta versão acrescenta a capacidade `novidadesRoteiros` no status e a ação POST
