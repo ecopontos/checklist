@@ -25,6 +25,16 @@ test('todos os arquivos de versao (app, instalador e service worker) estao alinh
   }
 });
 
+test('versão exibida na página inicial e na administração acompanha o aplicativo', () => {
+  const versao = require('../package.json').version;
+  for (const pagina of ['index.html', 'admin.html']) {
+    const conteudo = fs.readFileSync(pagina, 'utf8');
+    const exibida = conteudo.match(/data-app-version>([^<]+)</);
+    assert.ok(exibida, `${pagina}: falta a versão visível`);
+    assert.equal(exibida[1], `Versão ${versao}`, pagina);
+  }
+});
+
 test('todo arquivo pre-cacheado existe', () => {
   for (const file of precache.filter(f => f !== './')) {
     assert.ok(fs.existsSync(file), `sw.js pre-cacheia ${file}, que nao existe`);
