@@ -64,6 +64,7 @@ async function loadModule(context, filename) {
   const syncModule = await loadModule(context, 'google-sync.js');
   const db = databaseModule.default;
   await db.init();
+  await loadModule(context, 'whatsapp-campaign.js');
   const ui = await loadModule(context, 'clientes.js');
   const pjA = db.salvarEntidadeCadastro('pj', { nome: 'Mercado', telefone1: '4832555555' });
   const pjB = db.salvarEntidadeCadastro('pj', { nome: 'Restaurante' });

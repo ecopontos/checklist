@@ -1,5 +1,6 @@
 import db from './database.js';
-import { syncClientes } from './google-sync.js';
+import { syncClientes, getUltimaColetaPontos } from './google-sync.js';
+import { describeIssue } from './whatsapp-campaign.js';
 
 const camposPessoa = [
     ['nome', 'Nome'], ['tipo', 'Tipo'], ['endereco', 'Endereço'], ['logradouro', 'Logradouro'],
@@ -89,6 +90,38 @@ function detalhePessoa(pessoa) {
     return [endereco, pessoa.telefone1].filter(Boolean).join(' · ');
 }
 
+// PJs cujas paradas aparecem no perfil: a própria PJ ou, para uma PF, as PJs
+// dos vínculos ativos.
+export function pjsDoPerfil(banco, tipo, id) {
+    if (!id) return [];
+    if (tipo === 'pj') return [id];
+    if (tipo !== 'pf') return [];
+    return [...new Set(vinculosDaPessoa(banco, 'pf', id).map(v => v.pj_id).filter(Boolean))];
+}
+
+// Junta a última coleta deste aparelho com a da planilha compartilhada: vale a
+// de data mais recente; no empate, a compartilhada (já consolidada). Uma coleta
+// local ainda não enviada pode ser mais nova que a planilha.
+export function ultimaColetaDaParada(parada, remota) {
+    const local = parada.ultimaColetaLocal;
+    if (remota && (!local || remota.data >= local.data)) return { ...remota, origem: 'planilha' };
+    return local ? { ...local, origem: 'aparelho' } : null;
+}
+
+export function formatarDataCivil(data) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(data ?? ''));
+    return m ? m[3] + '/' + m[2] + '/' + m[1] : String(data ?? '');
+}
+
+export function descreverUltimaColeta(coleta) {
+    if (!coleta) return 'Sem coleta registrada';
+    const qtd = Number(coleta.quantidade) || 0;
+    const partes = [formatarDataCivil(coleta.data), qtd + (qtd === 1 ? ' contentor' : ' contentores')];
+    const intercorrencia = describeIssue(String(coleta.intercorrencia ?? '').trim());
+    if (intercorrencia) partes.push('Intercorrência: ' + intercorrencia);
+    return partes.join(' · ');
+}
+
 const elemento = id => document.getElementById(id);
 const no = (tag, texto, className) => Object.assign(document.createElement(tag), { textContent: texto }, className ? { className } : {});
 function botao(texto, acao, className = 'btn btn-outline btn-sm') {
@@ -125,6 +158,11 @@ function abrirCadastro() {
     let sincronizarNovamente = false;
     let tipoEditor = tipo.value;
     let cepConsulta = '';
+    // Última coleta compartilhada (planilha) por id_rota, da consulta ao GAS.
+    let ultimasRemotas = new Map();
+    let consultados = new Set();
+    let consultaPerfil = 0;
+    let statusRemoto = '';
 
     function renderPessoas() {
         const encontrados = buscarPessoas(db, tipo.value, busca.value);
@@ -207,7 +245,78 @@ function abrirCadastro() {
         renderOpcoesVinculo();
     }
 
+    function renderRoteiros() {
+        const box = elemento('roteirosPessoa');
+        box.hidden = !id;
+        if (!id) return;
+        const pjIds = pjsDoPerfil(db, tipo.value, id);
+        const paradas = db.getParadasDasPjs(pjIds);
+        const nomesPj = tipo.value === 'pf' && pjIds.length > 1
+            ? new Map(db.listarEntidadesCadastro('pj', { incluirRetirados: true }).map(p => [p.id, p.nome]))
+            : null;
+        const itens = paradas.map(p => {
+            const li = no('li', '');
+            if (!p.ativo) li.classList.add('inativa');
+            const cabecalho = no('div', '', 'roteiro-cabecalho');
+            cabecalho.append(no('strong', p.roteiro || 'Sem roteiro'));
+            const detalhes = [p.ordem !== null && p.ordem !== '' ? 'Ordem ' + p.ordem : '', 'ID ' + abreviarIdRota(p.id_rota)];
+            if (nomesPj) detalhes.unshift(nomesPj.get(p.pj_id) || p.pj_id);
+            cabecalho.append(no('span', detalhes.filter(Boolean).join(' · '), 'roteiro-detalhe'));
+            if (!p.ativo) cabecalho.append(no('span', 'Inativa', 'roteiro-selo'));
+            const coleta = ultimaColetaDaParada(p, ultimasRemotas.get(p.id_rota));
+            const linha = no('p', 'Última coleta: ' + descreverUltimaColeta(coleta), 'roteiro-coleta');
+            if (coleta?.intercorrencia) linha.classList.add('com-intercorrencia');
+            li.append(cabecalho, linha);
+            if (coleta?.origem === 'planilha' && coleta.roteiro && p.roteiro && coleta.roteiro !== p.roteiro) {
+                li.append(no('small', 'Registrada no roteiro ' + coleta.roteiro, 'roteiro-detalhe'));
+            }
+            return li;
+        });
+        const vazio = tipo.value === 'pj'
+            ? 'Esta PJ não está em nenhum roteiro.'
+            : (pjIds.length ? 'As PJs vinculadas não estão em nenhum roteiro.' : 'Sem PJ vinculada: nenhum roteiro para mostrar.');
+        elemento('roteirosLista').replaceChildren(...(itens.length ? itens : [no('li', vazio, 'vazio')]));
+        const pendentes = paradas.map(p => p.id_rota).filter(idRota => !consultados.has(idRota));
+        if (pendentes.length) void consultarUltimasColetas(paradas.map(p => p.id_rota));
+        elemento('roteirosStatus').textContent = paradas.length ? statusRemoto : '';
+    }
+
+    // Cada id_rota é consultado uma vez por abertura do cadastro; uma falha não
+    // gera nova tentativa automática (o botão "Atualizar" ou a volta da
+    // conexão tentam de novo).
+    async function consultarUltimasColetas(idRotas) {
+        const consulta = ++consultaPerfil;
+        for (const idRota of idRotas) consultados.add(idRota);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            statusRemoto = 'Sem conexão: mostrando só as coletas registradas neste aparelho.';
+            elemento('roteirosStatus').textContent = statusRemoto;
+            return;
+        }
+        statusRemoto = 'Consultando a última coleta na planilha…';
+        elemento('roteirosStatus').textContent = statusRemoto;
+        let resultado;
+        try {
+            resultado = await getUltimaColetaPontos(idRotas);
+        } catch (error) {
+            resultado = { ok: false, error: error.message };
+        }
+        if (consulta !== consultaPerfil) return;
+        if (resultado.ok) {
+            for (const item of resultado.data) ultimasRemotas.set(item.id_rota, item);
+            statusRemoto = 'Última coleta conferida na planilha compartilhada.';
+        } else {
+            statusRemoto = 'Planilha indisponível (' + resultado.error + '): mostrando só as coletas registradas neste aparelho.';
+        }
+        renderRoteiros();
+    }
+
     function abrirPessoa(pessoa = {}, { preservarVinculos = false } = {}) {
+        if ((pessoa.id || '') !== id || tipo.value !== tipoEditor) {
+            ultimasRemotas = new Map();
+            consultados = new Set();
+            statusRemoto = '';
+            consultaPerfil++;
+        }
         id = pessoa.id || '';
         tipoEditor = tipo.value;
         revisaoEditor = pessoa.rev;
@@ -239,6 +348,7 @@ function abrirCadastro() {
         elemento('cepStatus').textContent = '';
         renderPessoas();
         renderVinculos();
+        renderRoteiros();
         if (window.matchMedia?.('(max-width: 900px)').matches) {
             elemento('editorPessoa').scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
@@ -334,6 +444,7 @@ function abrirCadastro() {
                 atualizarStatus(resultado.ok ? 'Sincronização concluída' : resultado.error, resultado.ok ? undefined : 'erro');
                 renderPessoas();
                 renderVinculos();
+                renderRoteiros();
                 renderConflitos();
             } while (sincronizarNovamente);
         } finally {
@@ -348,6 +459,7 @@ function abrirCadastro() {
             mensagem.dataset.tipo = 'ok';
             renderPessoas();
             renderVinculos();
+            renderRoteiros();
             renderConflitos();
             atualizarStatus();
             void sincronizar();
@@ -455,6 +567,10 @@ function abrirCadastro() {
         });
     });
     atualizar.addEventListener('click', sincronizar);
+    elemento('atualizarRoteiros').addEventListener('click', () => {
+        consultados = new Set();
+        renderRoteiros();
+    });
 
     db.init().then(() => {
         renderPessoas();
@@ -462,7 +578,10 @@ function abrirCadastro() {
         atualizarStatus();
         atualizar.disabled = false;
         elemento('novaPessoa').disabled = false;
-        window.addEventListener('online', sincronizar);
+        window.addEventListener('online', () => {
+            consultados = new Set();
+            void sincronizar();
+        });
         if (navigator.onLine) void sincronizar();
     }).catch(error => {
         status.textContent = error.message;

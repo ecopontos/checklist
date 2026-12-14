@@ -936,6 +936,28 @@ class AppDatabase {
         return pontos.map(ponto => this._resolverPontoCadastro(ponto, pjs.get(ponto.pj_id)));
     }
 
+    // Paradas (em qualquer roteiro) ligadas às PJs pedidas, com a última coleta
+    // registrada NESTE aparelho. A última coleta compartilhada vem do GAS
+    // (getUltimaColetaPontos) e é mesclada na tela do perfil.
+    getParadasDasPjs(pjIds) {
+        const ids = [...new Set((pjIds || []).map(id => String(id ?? '')).filter(Boolean))];
+        if (!ids.length) return [];
+        return this._queryRows(`
+            SELECT c.id_rota, c.pj_id, c.roteiro_id, r.nome AS roteiro_nome, c.ordem, c.ativo,
+                u.data AS coleta_data, u.quantidade AS coleta_quantidade, u.intercorrencia AS coleta_intercorrencia
+            FROM clientes c
+            LEFT JOIN roteiros r ON r.id = c.roteiro_id
+            LEFT JOIN coletas u ON u.id = (SELECT id FROM coletas WHERE id_rota = c.id_rota ORDER BY data DESC, id DESC LIMIT 1)
+            WHERE c.pj_id IN (${ids.map(() => '?').join(',')})
+            ORDER BY c.ativo DESC, r.nome COLLATE NOCASE, CAST(REPLACE(TRIM(c.ordem), ',', '.') AS REAL), c.id_rota COLLATE NOCASE
+        `, ids).map(p => ({
+            id_rota: p.id_rota, pj_id: p.pj_id, roteiro_id: p.roteiro_id, roteiro: p.roteiro_nome || '',
+            ordem: p.ordem, ativo: Boolean(Number(p.ativo)),
+            ultimaColetaLocal: p.coleta_data ? { data: p.coleta_data, quantidade: Number(p.coleta_quantidade) || 0,
+                intercorrencia: p.coleta_intercorrencia || '' } : null
+        }));
+    }
+
     getClienteByIdRota(idRota, { resolverCadastro = true } = {}) {
         const ponto = this._queryRows(
             "SELECT c.*, r.nome AS roteiro_nome FROM clientes c JOIN roteiros r ON c.roteiro_id = r.id WHERE c.id_rota = ?",

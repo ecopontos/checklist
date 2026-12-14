@@ -39,7 +39,10 @@ var CLIENT_EDITABLE_FIELDS = ['Cliente', 'Número', 'Complemento', 'CEP', 'Telef
 // tornar o deploy verificável via ?action=status.
 // v14: cadastro compartilhado (action=cadastroSync) e consultas por roteiro que
 // entendem nomes antigos de roteiros renomeados no app.
-var GAS_API_VERSION = 17;
+// v18: action=ultimaColetaPontos — última coleta (data, quantidade e
+// intercorrência) de cada parada pedida, para o perfil do cliente.
+var GAS_API_VERSION = 18;
+var ULTIMA_COLETA_PONTOS_MAX = 100;
 var INSTANCIAS_SHEET = 'Instancias';
 var INTERCORRENCIAS_RECENCIA_DIAS = [30, 60, 90];
 var INTERCORRENCIAS_RECENCIA_PADRAO = 90;
@@ -156,6 +159,10 @@ function doGet(e) {
 
     if (params.action === 'intercorrenciasRoteiro') {
         return getIntercorrenciasRoteiro_(params.roteiro || '');
+    }
+
+    if (params.action === 'ultimaColetaPontos') {
+        return getUltimaColetaPontos_(params.idRotas || '');
     }
 
     if (params.action === 'intercorrenciasAtuais') {
@@ -746,6 +753,115 @@ function getIntercorrenciasRoteiro_(roteiroNome) {
         // não cachear equivale a um miss e a resposta consultada segue válida.
         try { cache.put(cacheKey, JSON.stringify(data), 21600); } catch (_) { /* cache é opcional */ }
         return jsonResponse_({ ok: true, data: data });
+    } catch (err) {
+        return jsonResponse_({ ok: false, error: err.message });
+    }
+}
+
+// Última coleta de cada parada pedida (idRotas separados por vírgula), em
+// qualquer roteiro: data, quantidade de contentores, intercorrência e o
+// roteiro registrado na planilha. Diferente de getUltimaColetaDetalhada_, não
+// descarta quantidade 0 (é onde costumam estar as intercorrências) e não
+// depende da data mais recente do roteiro inteiro. Paradas sem coleta na aba
+// ficam de fora da resposta.
+function getUltimaColetaPontos_(idRotasParam) {
+    var config = getConfig_();
+    if (!config.spreadsheetId) {
+        return jsonResponse_({ ok: false, error: 'SPREADSHEET_ID não configurado' });
+    }
+    var ids = {};
+    var lista = String(idRotasParam || '').split(',');
+    for (var k = 0; k < lista.length; k++) {
+        var id = lista[k].trim();
+        if (!id) continue;
+        if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)) {
+            return jsonResponse_({ ok: false, error: 'ID Rota inválido: ' + id.slice(0, 40) });
+        }
+        ids[id] = true;
+    }
+    var pedidos = Object.keys(ids).sort();
+    if (!pedidos.length) {
+        return jsonResponse_({ ok: false, error: 'Parâmetro idRotas ausente' });
+    }
+    if (pedidos.length > ULTIMA_COLETA_PONTOS_MAX) {
+        return jsonResponse_({ ok: false, error: 'Peça no máximo ' + ULTIMA_COLETA_PONTOS_MAX + ' paradas por consulta' });
+    }
+
+    try {
+        var ss = SpreadsheetApp.openById(config.spreadsheetId);
+        var sheet = ss.getSheetByName(COLETAS_SHEET_NAME);
+        var resposta = { ok: true, apiVersion: GAS_API_VERSION, source: 'ultimaColetaPontos', data: [] };
+        if (!sheet || sheet.getLastRow() < 2) {
+            return jsonResponse_(resposta);
+        }
+        var lastRow = sheet.getLastRow();
+
+        var cache = CacheService.getScriptCache();
+        var cacheKey = 'ucp:' + lastRow + ':' + pedidos.join(',');
+        // Chaves do CacheService têm limite de 250 caracteres: pedidos longos
+        // simplesmente não usam cache.
+        var usarCache = cacheKey.length <= 240;
+        var cached = usarCache ? cache.get(cacheKey) : null;
+        if (cached !== null) {
+            resposta.data = JSON.parse(cached);
+            return jsonResponse_(resposta);
+        }
+
+        var header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+        var colIdRota = header.indexOf('ID Rota');
+        var colData = header.indexOf('Data');
+        var colRoteiro = header.indexOf('Roteiro');
+        var colQuantidade = header.indexOf('Quantidade');
+        var colIntercorrencia = header.indexOf('Intercorrência');
+        if (colIdRota === -1 || colData === -1 || colRoteiro === -1 || colQuantidade === -1 || colIntercorrencia === -1) {
+            return jsonResponse_({ ok: false, error: 'Colunas ID Rota/Data/Roteiro/Quantidade/Intercorrência não encontradas na aba ' + COLETAS_SHEET_NAME });
+        }
+
+        var wanted = [colIdRota, colData, colRoteiro, colQuantidade, colIntercorrencia];
+        var minCol = Math.min.apply(null, wanted);
+        var width = Math.max.apply(null, wanted) - minCol + 1;
+        var ultimas = {};
+
+        // Em empate de data vale a linha mais abaixo (registrada depois). As
+        // linhas antigas (fallback) são lidas depois das recentes, então nelas
+        // só uma data estritamente maior substitui o que já foi achado.
+        function varrer(startRow, endRow, antigas) {
+            var num = endRow - startRow + 1;
+            if (num < 1) return;
+            var values = sheet.getRange(startRow, minCol + 1, num, width).getValues();
+            for (var i = 0; i < values.length; i++) {
+                var idRota = String(values[i][colIdRota - minCol]).trim();
+                if (ids[idRota] !== true) continue;
+                var data = normalizeDateValue_(values[i][colData - minCol]);
+                if (!data) continue;
+                var atual = ultimas[idRota];
+                if (atual && (data < atual.data || (antigas && data === atual.data))) continue;
+                ultimas[idRota] = {
+                    id_rota: idRota,
+                    data: data,
+                    quantidade: Number(values[i][colQuantidade - minCol]) || 0,
+                    intercorrencia: String(values[i][colIntercorrencia - minCol] || '').trim(),
+                    roteiro: String(values[i][colRoteiro - minCol] || '').trim()
+                };
+            }
+        }
+
+        var recentStart = Math.max(2, lastRow - COLETAS_RECENT_ROWS + 1);
+        varrer(recentStart, lastRow, false);
+        // Fallback só se faltar alguma parada: linhas antigas nunca têm data
+        // posterior às recentes em uma aba cronológica, mas a comparação de
+        // data em varrer() mantém o resultado correto mesmo fora de ordem.
+        var faltando = pedidos.some(function (id) { return !ultimas[id]; });
+        if (faltando && recentStart > 2) {
+            varrer(2, recentStart - 1, true);
+        }
+
+        resposta.data = pedidos.filter(function (id) { return ultimas[id]; })
+            .map(function (id) { return ultimas[id]; });
+        if (usarCache) {
+            try { cache.put(cacheKey, JSON.stringify(resposta.data), 21600); } catch (_) { /* cache é opcional */ }
+        }
+        return jsonResponse_(resposta);
     } catch (err) {
         return jsonResponse_({ ok: false, error: err.message });
     }
