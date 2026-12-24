@@ -770,13 +770,27 @@ function buildChecklistDoc() {
         ];
     });
 
-    doc.setFontSize(16);
-    doc.text(`Checklist Coleta ${roteiroNome}`, 14, 15);
-    doc.setFontSize(9);
-    doc.text(`Coleta Anterior: ${formatDateBR(dataColeta)}   Data da Coleta: ${formatDateBR(proxData)}`, 14, 22);
-    doc.text(`Tipo de Residuo: ${tipoResiduo}   Total de Pontos: ${clientes.length}   Recipientes Previstos: ${totalPrevisto}`, 14, 27);
-    if (motorista) doc.text(`Motorista: ${motorista}`, 14, 32);
-    if (veiculo) doc.text(`Veiculo: ${veiculo}`, 100, 32);
+    // Impresso lido pelo motorista em campo: letras grandes, preto puro e
+    // colunas de preenchimento em branco para a caneta aparecer.
+    const margem = 8;
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const larguraUtil = doc.internal.pageSize.getWidth() - margem * 2;
+    doc.setTextColor(0);
+    doc.setFont(undefined, 'bold');
+    doc.setFontSize(22);
+    const tituloLinhas = doc.splitTextToSize(`Checklist Coleta ${roteiroNome}`, larguraUtil);
+    doc.text(tituloLinhas, margem, 15);
+    let cabecalhoY = 15 + (tituloLinhas.length - 1) * 9 + 8;
+    doc.setFontSize(13);
+    [
+        `Data da Coleta: ${formatDateBR(proxData)}     Coleta Anterior: ${formatDateBR(dataColeta)}`,
+        `Tipo de Resíduo: ${tipoResiduo}     Total de Pontos: ${clientes.length}     Recipientes Previstos: ${totalPrevisto}`,
+        [motorista && `Motorista: ${motorista}`, veiculo && `Veículo: ${veiculo}`].filter(Boolean).join('     ')
+    ].filter(Boolean).forEach(texto => {
+        const linhas = doc.splitTextToSize(texto, larguraUtil);
+        doc.text(linhas, margem, cabecalhoY);
+        cabecalhoY += linhas.length * 6;
+    });
 
     const codigosProblemas = [
         '1. Recipiente ausente',
@@ -788,48 +802,58 @@ function buildChecklistDoc() {
         '7. Sacolas/Sacos presentes no recipiente',
         '8. Outro'
     ];
-    const pageHeight = doc.internal.pageSize.getHeight();
-    const legendMaxWidth = doc.internal.pageSize.getWidth() - 28;
-    const legendLines = doc.splitTextToSize(codigosProblemas.join('     '), legendMaxWidth);
     // Fixed bottom reserve, big enough for the per-page legend plus the
     // signature block (which only gets drawn once, on the final page).
     const footerReserve = 42;
 
     doc.autoTable({
-        startY: desenharResumoNovidades(doc, novidades, { startY: 36, bottomReserve: footerReserve }),
+        startY: desenharResumoNovidades(doc, novidades, { startY: cabecalhoY, bottomReserve: footerReserve }),
         rowPageBreak: 'avoid',
-        head: [['Ord.', 'Cliente', 'Logradouro', 'No', 'CEP', 'Qtd. Ant.', 'Qtd. Coletada', 'Cód. Problema']],
+        head: [['Ord.', 'Cliente', 'Logradouro', 'Nº', 'CEP', 'Qtd. Ant.', 'Qtd. Coletada', 'Cód. Problema']],
         body: rows,
         theme: 'grid',
         styles: {
-            fontSize: 9,
-            cellPadding: 2.2,
-            lineColor: [40, 40, 40],
-            lineWidth: 0.3
+            fontSize: 13,
+            cellPadding: 2,
+            valign: 'middle',
+            textColor: 0,
+            lineColor: 0,
+            lineWidth: 0.4
         },
-        headStyles: { fillColor: [26, 58, 92], textColor: 255, fontStyle: 'bold' },
-        alternateRowStyles: { fillColor: [222, 230, 238] },
+        headStyles: { fillColor: 0, textColor: 255, fontStyle: 'bold', fontSize: 12, lineColor: 255 },
+        alternateRowStyles: { fillColor: [235, 235, 235] },
         columnStyles: {
-            6: { fillColor: [255, 248, 220] },
-            7: { fillColor: [255, 248, 220] }
+            0: { cellWidth: 15, halign: 'center', fontStyle: 'bold' },
+            1: { fontStyle: 'bold', fontSize: 14 },
+            3: { cellWidth: 19, halign: 'center', fontStyle: 'bold' },
+            4: { cellWidth: 25, fontSize: 11 },
+            5: { cellWidth: 17, halign: 'center', fontStyle: 'bold', fontSize: 14 },
+            6: { cellWidth: 26, fillColor: 255 },
+            7: { cellWidth: 26, fillColor: 255 }
         },
-        margin: { bottom: footerReserve },
+        margin: { top: 10, left: margem, right: margem, bottom: footerReserve },
         didDrawPage: () => {
             const titleY = pageHeight - footerReserve + 6;
-            doc.setFontSize(7);
+            doc.setTextColor(0);
+            doc.setFontSize(11);
             doc.setFont(undefined, 'bold');
-            doc.text('Códigos de Problemas:', 14, titleY);
-            doc.setFont(undefined, 'normal');
-            doc.text(legendLines, 14, titleY + 4);
+            doc.text('Códigos de Problemas:', margem, titleY);
+            doc.setFontSize(10);
+            const colunasLegenda = [0, 67, 144, 222];
+            codigosProblemas.forEach((codigo, i) => {
+                doc.text(codigo, margem + colunasLegenda[i % 4], titleY + 6 + Math.floor(i / 4) * 5);
+            });
         }
     });
 
     const signatureY = pageHeight - 14;
-    doc.setFontSize(9);
-    doc.text('_______________________', 30, signatureY);
-    doc.text('Motorista', 55, signatureY + 5);
-    doc.text('_______________________', 180, signatureY);
-    doc.text('Supervisor', 205, signatureY + 5);
+    doc.setFontSize(12);
+    doc.setLineWidth(0.4);
+    doc.setDrawColor(0);
+    [['Motorista', 75], ['Supervisor', 222]].forEach(([papel, centro]) => {
+        doc.line(centro - 40, signatureY, centro + 40, signatureY);
+        doc.text(papel, centro, signatureY + 6, { align: 'center' });
+    });
 
     return {
         doc,
