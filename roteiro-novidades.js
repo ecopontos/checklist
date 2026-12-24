@@ -33,13 +33,13 @@ export function desenharResumoNovidades(doc, novidades, { startY, bottomReserve 
         head: [[{ content: tituloNovidades(novidades.length), colSpan: 2 }]],
         body: novidades.map(n => [String(n.ordem ?? ''), String(n.cliente ?? '')]),
         theme: 'grid',
-        styles: { fontSize: 13, cellPadding: 2, textColor: 0, lineColor: 0, lineWidth: 0.4 },
+        styles: { fontSize: 13, cellPadding: 1.5, textColor: 0, lineColor: 0, lineWidth: 0.4 },
         headStyles: { fillColor: 255, textColor: 0, fontStyle: 'bold' },
         columnStyles: { 0: { cellWidth: 18 } },
         rowPageBreak: 'avoid',
-        margin: { top: 14, left: 8, right: 8, bottom: bottomReserve + 18 }
+        margin: { top: 5, left: 5, right: 5, bottom: bottomReserve + 18 }
     });
-    let next = doc.lastAutoTable.finalY + 5;
-    if (next > doc.internal.pageSize.getHeight() - bottomReserve - 20) { doc.addPage(); next = 14; }
+    let next = doc.lastAutoTable.finalY + 3;
+    if (next > doc.internal.pageSize.getHeight() - bottomReserve - 20) { doc.addPage(); next = 5; }
     return next;
 }

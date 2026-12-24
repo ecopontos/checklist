@@ -40,7 +40,7 @@ test('controlador gera NOVO em reimpressoes ate retorno persistido',async()=>{
   const {db}=await setup();
   const r=db.criarRoteiro('ROTA');db.criarPonto({idRota:'p1',cliente:'CLIENTE NOVO',roteiroId:r.id});
   const {jsPDF}=await load();
-  const values={routeSelect:{value:String(r.id),selectedIndex:0,options:[{textContent:'ROTA'}]},proxData:{value:'2026-11-26'},tipoResiduo:{value:'Vidros'},checklistMotorista:{value:''},checklistVeiculo:{value:''}};
+  const values={routeSelect:{value:String(r.id),selectedIndex:0,options:[{textContent:'ROTA'}]},proxData:{value:'2026-11-26'},tipoResiduo:{value:'Vidros'}};
   const context=vm.createContext({console,window:{jspdf:{jsPDF}},document:{getElementById:id=>values[id]}});
   const modules=new Map();
   async function synthetic(name,values){const m=new vm.SyntheticModule(Object.keys(values),function(){for(const [k,v]of Object.entries(values))this.setExport(k,v);},{context});await m.link(()=>{});await m.evaluate();modules.set(name,m);return m;}
