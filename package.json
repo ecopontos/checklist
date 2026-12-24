@@ -1,6 +1,6 @@
 {
   "name": "satelite-checklist",
-  "version": "1.8.12",
+  "version": "1.8.13",
   "description": "SATELITE v3 - Operacao de Coleta (app desktop)",
   "private": true,
   "scripts": {
