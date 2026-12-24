@@ -69,3 +69,65 @@ test('manifest aponta para icones existentes, incluindo maskable', () => {
 test('o cadastro de clientes reabre offline', () => {
   for (const file of ['clientes.html', 'clientes.js']) assert.ok(precache.includes(file), file);
 });
+
+// Executa o pwa.js com um navegador mínimo e devolve o que ele registrou.
+function carregarPwa({ controller, tauri = false }) {
+  const vm = require('node:vm');
+  const ouvintes = {}, relogio = { agora: 0 }, chamadas = { update: 0, reload: 0, register: 0 };
+  const criar = tag => ({ tag, children: [], ouvintes: {}, setAttribute() {},
+    addEventListener(tipo, fn) { this.ouvintes[tipo] = fn; },
+    appendChild(filho) { filho.pai = this; this.children.push(filho); },
+    remove() { this.pai.children.splice(this.pai.children.indexOf(this), 1); } });
+  const body = criar('body'), head = criar('head');
+  const on = alvo => (tipo, fn) => { ouvintes[`${alvo}:${tipo}`] = fn; };
+  const document = { body, head, visibilityState: 'visible', createElement: criar, addEventListener: on('document'),
+    getElementById: id => body.children.find(filho => filho.id === id) || null };
+  const registro = { update: async () => { chamadas.update++; } };
+  const navigator = { serviceWorker: { controller, addEventListener: on('sw'),
+    register: async () => { chamadas.register++; return registro; } } };
+  const window = { isSecureContext: true, navigator, addEventListener: on('window'),
+    location: { reload: () => { chamadas.reload++; } }, ...(tauri ? { __TAURI_INTERNALS__: {} } : {}) };
+  vm.runInNewContext(fs.readFileSync('pwa.js', 'utf8'),
+    { window, document, navigator, console, setInterval() {}, Date: { now: () => relogio.agora } });
+  return { ouvintes, relogio, chamadas, aviso: () => document.getElementById('pwa-atualizacao') };
+}
+
+test('aviso de nova versao aparece uma vez, nao recarrega sozinho e obedece aos botoes', () => {
+  const app = carregarPwa({ controller: {} });
+  assert.equal(app.aviso(), null);
+  app.ouvintes['sw:controllerchange']();
+  app.ouvintes['sw:controllerchange']();
+  const [, atualizar, depois] = app.aviso().children;
+  assert.equal(app.aviso().pai.children.length, 1);
+  assert.equal(app.chamadas.reload, 0);
+  atualizar.ouvintes.click();
+  assert.equal(app.chamadas.reload, 1);
+  depois.ouvintes.click();
+  assert.equal(app.aviso(), null);
+});
+
+test('primeira instalacao nao mostra aviso, mas a atualizacao seguinte mostra', () => {
+  const app = carregarPwa({ controller: null });
+  app.ouvintes['sw:controllerchange']();
+  assert.equal(app.aviso(), null);
+  app.ouvintes['sw:controllerchange']();
+  assert.ok(app.aviso());
+});
+
+test('app aberto por muito tempo procura versao nova, no maximo uma vez por hora', async () => {
+  const app = carregarPwa({ controller: {} });
+  app.ouvintes['window:load']();
+  await new Promise(setImmediate);
+  app.ouvintes['document:visibilitychange']();
+  assert.equal(app.chamadas.update, 0);
+  app.relogio.agora = 60 * 60 * 1000;
+  app.ouvintes['document:visibilitychange']();
+  app.ouvintes['document:visibilitychange']();
+  assert.equal(app.chamadas.update, 1);
+});
+
+test('app desktop nao registra service worker nem aviso', () => {
+  const app = carregarPwa({ controller: {}, tauri: true });
+  assert.equal(app.ouvintes['sw:controllerchange'], undefined);
+  assert.equal(app.ouvintes['window:load'], undefined);
+});
