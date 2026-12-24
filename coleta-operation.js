@@ -761,7 +761,6 @@ function buildChecklistDoc() {
             novosIds.has(String(client.id_rota)) ? { content: `NOVO - ${client.cliente}`, styles: { fontStyle: 'bold' } } : client.cliente,
             logradouroCompleto,
             client.numero || '',
-            client.cep || '',
             qtdAnt || '',
             '',
             session.issue || ''
@@ -808,7 +807,7 @@ function buildChecklistDoc() {
     doc.autoTable({
         startY: desenharResumoNovidades(doc, novidades, { startY: cabecalhoY, bottomReserve: footerReserve }),
         rowPageBreak: 'avoid',
-        head: [['Ord.', 'Cliente', 'Logradouro', 'Nº', 'CEP', 'Qtd. Ant.', 'Qtd. Coletada', 'Cód. Problema']],
+        head: [['Ord.', 'Cliente', 'Logradouro', 'Nº', 'Qtd. Ant.', 'Qtd. Coletada', 'Cód. Problema']],
         body: rows,
         theme: 'grid',
         styles: {
@@ -825,10 +824,9 @@ function buildChecklistDoc() {
             0: { cellWidth: 15, halign: 'center', fontStyle: 'bold' },
             1: { fontStyle: 'bold', fontSize: 14 },
             3: { cellWidth: 19, halign: 'center', fontStyle: 'bold' },
-            4: { cellWidth: 25, fontSize: 11 },
-            5: { cellWidth: 17, halign: 'center', fontStyle: 'bold', fontSize: 14 },
-            6: { cellWidth: 26, fillColor: 255 },
-            7: { cellWidth: 26, fillColor: 255 }
+            4: { cellWidth: 17, halign: 'center', fontStyle: 'bold', fontSize: 14 },
+            5: { cellWidth: 26, fillColor: 255 },
+            6: { cellWidth: 26, fillColor: 255 }
         },
         margin: { top: margem, left: margem, right: margem, bottom: footerReserve },
         didDrawPage: () => {
